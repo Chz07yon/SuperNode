@@ -73,6 +73,7 @@ export async function POST(req: Request) {
     }
 
     if (
+      action === "filter_cleaned" ||
       action === "primary_filter_cleaned" ||
       action === "secondary_filter_cleaned"
     ) {
