@@ -1,0 +1,225 @@
+/*
+ * PATCH GUIDE FOR MAIN ESP32 SKETCH (Ultrasonic + Pusher Servo)
+ * Apply manually to your Main ESP32 Arduino sketch. Do NOT put Wi-Fi passwords here;
+ * include git-ignored "config.h" (copied from firmware/patches/config.example.h).
+ *
+ * Preserves existing thresholds, servo angles, and timings:
+ *   - detection starts at 7 cm, camera capture at 5 cm, sensor sample every 10 s
+ *   - disarm after a push, re-arm above 7 cm
+ *   - NO flow sensor, NO pressure sensor, NO Supabase code on the ESP32
+ */
+
+// 1) INCLUDES & GLOBALS TO ADD
+#include <WebServer.h>
+#include <HTTPClient.h>
+#include <esp_system.h>
+#include "config.h"
+
+WebServer server(80);
+
+struct BufferedReading {
+  uint32_t seq;
+  float ultrasonicCm;
+  bool ultrasonicValid;
+  uint32_t uptimeMs;
+  char cycleId[32];
+  int32_t rssi;
+};
+
+static const size_t RING_CAP = 50;
+BufferedReading g_ring[RING_CAP];
+size_t g_ringHead = 0;
+size_t g_ringCount = 0;
+
+char g_bootId[12] = "";
+uint32_t g_seq = 0;
+uint32_t g_cycleCounter = 0;
+char g_cycleId[32] = "";
+char g_cycleState[24] = "idle"; // idle | capturing | awaiting_verdict | servo_moving | done
+char g_lastVerdict[16] = "NONE";
+char g_lastOutcome[24] = "none"; // push | skip | fallback | forced_after_skips | none
+uint16_t g_skipCount = 0;
+uint32_t g_cycleStartMs = 0;
+uint32_t g_cycleFinishMs = 0;
+
+extern bool armed;             // existing sketch state
+extern bool detectionStarted;  // existing sketch state
+extern float lastUltrasonicCm; // existing sketch state
+extern bool lastUltrasonicValid;
+extern void operatePusher();   // existing servo push routine (keep angles/timings unchanged)
+
+// 2) NON-BLOCKING DELAY HELPER (CRITICAL: call server.handleClient() in EVERY wait loop)
+void pumpWait(uint32_t ms) {
+  uint32_t start = millis();
+  while ((uint32_t)(millis() - start) < ms) {
+    server.handleClient();
+    delay(10);
+  }
+}
+
+void generateBootId() {
+  uint32_t r = esp_random();
+  snprintf(g_bootId, sizeof(g_bootId), "%08lx", (unsigned long)r);
+}
+
+void pushReadingToRing(float cm, bool valid) {
+  g_seq++;
+  BufferedReading &slot = g_ring[g_ringHead];
+  slot.seq = g_seq;
+  slot.ultrasonicCm = cm;
+  slot.ultrasonicValid = valid;
+  slot.uptimeMs = millis();
+  snprintf(slot.cycleId, sizeof(slot.cycleId), "%s", g_cycleId);
+  slot.rssi = WiFi.RSSI();
+  g_ringHead = (g_ringHead + 1) % RING_CAP;
+  if (g_ringCount < RING_CAP) g_ringCount++;
+}
+
+// 3) HTTP HANDLERS FOR LOCAL BRIDGE
+void handleStatus() {
+  char buf[512];
+  char ultraStr[16];
+  if (lastUltrasonicValid) snprintf(ultraStr, sizeof(ultraStr), "%.2f", lastUltrasonicCm);
+  else snprintf(ultraStr, sizeof(ultraStr), "null");
+
+  snprintf(
+    buf, sizeof(buf),
+    "{\"node_id\":\"%s\",\"boot_id\":\"%s\",\"seq\":%lu,\"ultrasonic_cm\":%s,"
+    "\"device_uptime_ms\":%lu,\"armed\":%s,\"detection_started\":%s,"
+    "\"cycle_id\":\"%s\",\"cycle_state\":\"%s\",\"last_verdict\":\"%s\","
+    "\"last_outcome\":\"%s\",\"skip_count\":%u,"
+    "\"cycle_started_uptime_ms\":%lu,\"cycle_finished_uptime_ms\":%lu,"
+    "\"rssi\":%d,\"fw\":\"%s\"}",
+    NODE_ID, g_bootId, (unsigned long)g_seq, ultraStr,
+    (unsigned long)millis(), armed ? "true" : "false", detectionStarted ? "true" : "false",
+    g_cycleId, g_cycleState, g_lastVerdict, g_lastOutcome, (unsigned)g_skipCount,
+    (unsigned long)g_cycleStartMs, (unsigned long)g_cycleFinishMs,
+    (int)WiFi.RSSI(), FW_VERSION
+  );
+  server.send(200, "application/json", buf);
+}
+
+void handleReadings() {
+  uint32_t sinceSeq = 0;
+  if (server.hasArg("since")) {
+    sinceSeq = (uint32_t)strtoul(server.arg("since").c_str(), nullptr, 10);
+  }
+  String json = "{\"boot_id\":\"" + String(g_bootId) + "\",\"device_uptime_ms\":" + String(millis()) + ",\"readings\":[";
+  bool first = true;
+  size_t oldest = (g_ringHead + RING_CAP - g_ringCount) % RING_CAP;
+  for (size_t i = 0; i < g_ringCount; i++) {
+    const BufferedReading &r = g_ring[(oldest + i) % RING_CAP];
+    if (r.seq <= sinceSeq) continue;
+    if (!first) json += ",";
+    first = false;
+    json += "{\"seq\":" + String(r.seq);
+    json += ",\"ultrasonic_cm\":" + (r.ultrasonicValid ? String(r.ultrasonicCm, 2) : String("null"));
+    json += ",\"device_uptime_ms\":" + String(r.uptimeMs);
+    json += ",\"cycle_id\":" + (strlen(r.cycleId) ? ("\"" + String(r.cycleId) + "\"") : String("null"));
+    json += ",\"rssi\":" + String(r.rssi) + "}";
+  }
+  json += "]}";
+  server.send(200, "application/json", json);
+}
+
+bool camGet(const char *path, String &outBody) {
+  HTTPClient http;
+  http.setTimeout(1500);
+  http.begin(String(CAMERA_BASE_URL) + path);
+  int code = http.GET();
+  if (code > 0 && code < 300) {
+    outBody = http.getString();
+    outBody.trim();
+    http.end();
+    return true;
+  }
+  http.end();
+  return false;
+}
+
+// 4) REPLACE waitForBrowser() WITH waitForVerdict()
+void runCaptureAndVerdictCycle() {
+  g_cycleCounter++;
+  snprintf(g_cycleId, sizeof(g_cycleId), "%s-%lu", g_bootId, (unsigned long)g_cycleCounter);
+  g_cycleStartMs = millis();
+  g_cycleFinishMs = 0;
+  snprintf(g_cycleState, sizeof(g_cycleState), "capturing");
+  server.handleClient();
+
+  String body;
+  if (!camGet("/capture", body)) {
+    // Camera unreachable -> immediate fallback push
+    snprintf(g_cycleState, sizeof(g_cycleState), "servo_moving");
+    operatePusher(); // ensure pumpWait() is used inside operatePusher()!
+    snprintf(g_lastVerdict, sizeof(g_lastVerdict), "FALLBACK");
+    snprintf(g_lastOutcome, sizeof(g_lastOutcome), "fallback");
+    g_skipCount = 0;
+    armed = false;
+    g_cycleFinishMs = millis();
+    snprintf(g_cycleState, sizeof(g_cycleState), "done");
+    return;
+  }
+
+  snprintf(g_cycleState, sizeof(g_cycleState), "awaiting_verdict");
+  uint32_t startMs = millis();
+  int decision = 0; // 0=timeout/fallback, 1=PUSH, -1=SKIP
+
+  while ((uint32_t)(millis() - startMs) < VERDICT_TIMEOUT_MS) {
+    server.handleClient();
+    if (camGet("/verdict-status", body)) {
+      if (body.startsWith("PUSH:")) { decision = 1; break; }
+      if (body.startsWith("SKIP:")) { decision = -1; break; }
+    }
+    pumpWait(VERDICT_POLL_MS);
+  }
+
+  if (decision == -1) {
+    g_skipCount++;
+    if (g_skipCount >= MAX_SKIPS) {
+      snprintf(g_cycleState, sizeof(g_cycleState), "servo_moving");
+      operatePusher();
+      snprintf(g_lastVerdict, sizeof(g_lastVerdict), "FORCED");
+      snprintf(g_lastOutcome, sizeof(g_lastOutcome), "forced_after_skips");
+      g_skipCount = 0;
+      armed = false;
+    } else {
+      snprintf(g_lastVerdict, sizeof(g_lastVerdict), "SKIP");
+      snprintf(g_lastOutcome, sizeof(g_lastOutcome), "skip");
+      armed = true; // stay armed on SKIP
+    }
+  } else if (decision == 1) {
+    snprintf(g_cycleState, sizeof(g_cycleState), "servo_moving");
+    operatePusher();
+    snprintf(g_lastVerdict, sizeof(g_lastVerdict), "PUSH");
+    snprintf(g_lastOutcome, sizeof(g_lastOutcome), "push");
+    g_skipCount = 0;
+    armed = false;
+  } else {
+    snprintf(g_cycleState, sizeof(g_cycleState), "servo_moving");
+    operatePusher();
+    snprintf(g_lastVerdict, sizeof(g_lastVerdict), "FALLBACK");
+    snprintf(g_lastOutcome, sizeof(g_lastOutcome), "fallback");
+    g_skipCount = 0;
+    armed = false;
+  }
+
+  String delResp;
+  camGet("/delete", delResp);
+  g_cycleFinishMs = millis();
+  snprintf(g_cycleState, sizeof(g_cycleState), "done");
+}
+
+// 5) IN setup():
+//   generateBootId();
+// #if USE_STATIC_IP
+//   WiFi.config(IPAddress(MAIN_ESP_IP), IPAddress(GATEWAY_IP), IPAddress(SUBNET_MASK), IPAddress(DNS_IP));
+// #endif
+//   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+//   server.on("/status", HTTP_GET, handleStatus);
+//   server.on("/readings", HTTP_GET, handleReadings);
+//   server.begin();
+//
+// 6) IN loop():
+//   server.handleClient();
+//   Replace every delay(...) during cycle / servo waits with pumpWait(...).
+//   Remove any FLOW_SENSOR_PIN / onFlowPulse() / flow telemetry fields.

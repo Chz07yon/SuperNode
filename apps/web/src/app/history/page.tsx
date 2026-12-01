@@ -350,7 +350,7 @@ export default function HistoryAnalyticsPage() {
   const ultrasonicChartData: BucketChartPoint[] = useMemo(
     () =>
       readingBuckets.map((b) => ({
-        time: new Date(b.bucket_ts).toLocaleTimeString([], {
+        label: new Date(b.bucket_ts).toLocaleTimeString([], {
           month: preset === "7d" || preset === "custom" ? "numeric" : undefined,
           day: preset === "7d" || preset === "custom" ? "numeric" : undefined,
           hour: "2-digit",
@@ -366,7 +366,7 @@ export default function HistoryAnalyticsPage() {
   const accumulationChartData: BucketChartPoint[] = useMemo(
     () =>
       aiBuckets.map((b) => ({
-        time: new Date(b.bucket_ts).toLocaleTimeString([], {
+        label: new Date(b.bucket_ts).toLocaleTimeString([], {
           month: preset === "7d" || preset === "custom" ? "numeric" : undefined,
           day: preset === "7d" || preset === "custom" ? "numeric" : undefined,
           hour: "2-digit",
@@ -513,7 +513,8 @@ export default function HistoryAnalyticsPage() {
             title="Ultrasonic Distance (Avg / Min / Max)"
             unit="cm"
             data={ultrasonicChartData}
-            avgColor="#38bdf8"
+            bucketLabel={bucketInfo.label}
+            loading={loading}
           />
           <div className="rounded border border-navy-700 bg-navy-900 p-4">
             <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-300">
@@ -602,7 +603,8 @@ export default function HistoryAnalyticsPage() {
             title="Waste Coverage % (Avg / Min / Max)"
             unit="%"
             data={accumulationChartData}
-            avgColor="#f59e0b"
+            bucketLabel={bucketInfo.label}
+            loading={loading}
           />
           <div className="rounded border border-navy-700 bg-navy-900 p-4">
             <div className="max-h-72 overflow-y-auto">

@@ -1,61 +1,54 @@
-# End-to-End Test Plan (Simulator First, Then Real Hardware)
+# Tech Nova Smart Drainage — End-to-End Test Plan
 
-Execute **Part 1** completely before connecting physical sensors or servos, then repeat **Part 2** with the ESP32 and camera.
+**Note:** **Neither the flow sensor nor the pressure sensor is used.** All tests cover ultrasonic distance, ephemeral RGB565 camera frames, bridge catch-up/purge, decision-engine persistence (`STUCK_WASTE`), and Supabase RLS.
 
 ---
 
-## Part 0 — Automated Unit & Security Verification
+## 1. Automated Unit & Mock Tests
 
-1. Run unit tests (flow conversion, chamber %, accumulation classification, rolling-window smoothing, decision-engine state machine, dry-drain non-alerting):
+1. Run Python bridge, RGB565 codec, `NullDetector`, and decision-engine unit tests:
    ```powershell
-   npm test
+   npm run test:engine
    ```
-   Expected: all Python tests and `apps/web` TypeScript tests pass.
-2. Run live database RLS & RPC security verification:
+   Verifies:
+   - RGB565 big-endian QVGA decode (`153,600` bytes + known Red/Green/Blue/White/Black pixels)
+   - Bridge poll dedupe, `/readings?since=<seq>` catch-up, `boot_id` reboot reset, and `created_at` back-calculation
+   - Purge after `cycle_state=done`, janitor TTL with empty setting (60 s safe default), `COLLECT_MODE=OFF` writing zero files to disk
+   - `NullDetector` (`no-ai`, `verdict=None` in DB, `PUSH` to ESP32), verdict threshold rule, skip limit (`forced_after_skips`), bridge-down `fallback`, cycle without AI row
+   - `STUCK_WASTE` ultrasonic persistence + hysteresis clear, stale-source ignore, camera rules skipped when no detector is loaded
+2. Run Web TypeScript typecheck & unit tests:
+   ```powershell
+   npm --prefix apps/web run typecheck
+   npm --prefix apps/web run test
+   ```
+3. Run live RLS & schema check (requires `.env`):
    ```powershell
    npm run verify:phase1
    ```
-   Expected:
-   - `device_ingest_reading` succeeds with valid `DEVICE_TOKEN` and delivers via Realtime.
-   - Wrong `DEVICE_TOKEN` is rejected on all 3 device RPCs.
-   - Publishable/anon key `INSERT` / `UPDATE` / `DELETE` is rejected by RLS.
-   - `device_tokens` is inaccessible to publishable key.
 
 ---
 
-## Part 1 — Simulator End-to-End Checklist (No Hardware Required)
+## 2. Simulated Scenarios (No Hardware Required)
 
-Start the dashboard and standalone decision engine (or `npm run dev:all`):
-```powershell
-npm run dev:all
-```
+With `npm run dev:all` running, exercise each scenario in a second terminal:
 
-| # | Check | Command / Action | Expected Result |
+| # | Scenario | Command | Expected Dashboard & Alert Behaviour |
 | --- | --- | --- | --- |
-| 1 | Uncalibrated telemetry | Run `npm run simulate -- --scenario normal` | Readings stream live with **`DEMO`** badge. Flow shows **`Uncalibrated`** + `pulses/sec`. Chamber shows **`Uncalibrated`**. |
-| 2 | Dry drain (0 flow) | Run `npm run simulate -- --scenario dry_drain --count 8` | Flow shows **`No flow`**. Blockage state stays **`NORMAL`**. Zero alerts created. |
-| 3 | Calibration & Settings write | Open **Devices & Settings**, set `chamber_empty_cm=32`, `chamber_full_cm=6`, `chamber_nearly_full_pct=80`, `flow_pulses_per_litre=450`, `servo_debris_pusher=MG996R`, `servo_bypass_gate=SG90`, save. | Saves via `POST /api/settings`. Flow updates to `L/min`, Chamber % computes immediately. |
-| 4 | Rising waste & Chamber page | Run `npm run simulate -- --scenario rising_waste` | **Collection Chamber** (`/chamber`) fill bar animates upward; `Nearly Full` / `Full` warnings trigger; **Chamber Emptied** confirmation logs `chamber_history` and resets warnings. |
-| 5 | Blockage escalation + deduplication | Run `npm run simulate -- --scenario escalation_cycle --interval 2 --with-ai` | States escalate `NORMAL → WASTE_DETECTED → POTENTIAL_BLOCKAGE → CONFIRMED_OVERLOADING`, creating **one** deduplicated alert, then clearing with hysteresis. |
-| 6 | Sensor dropout | Run `npm run simulate -- --scenario sensor_dropout` | Missing ultrasonic/flow values display `Sensor Dropout` (never fake `0`); `sensor_*_stale` warning opens after consecutive dropouts. |
-| 7 | Stale / Offline & Control Lock | Stop simulator and wait > `stale_timeout_s` (15 s). | Metrics turn **`STALE`**, node turns **`OFFLINE`**, **Mechanical & Filters** manual buttons disable with explanation, and `POST /api/commands` returns `HTTP 409`. |
-| 8 | Manual command + PIN + Ack | Run `npm run simulate -- --scenario normal --consume-commands`. On `/mechanical`, click **Run Push Cycle**, confirm + enter `OPERATOR_PIN`. | Live tracker moves `pending → sent → done`, and `mechanical_operations` records the run. |
-| 9 | Command expiry | Run `npm run simulate -- --scenario normal` (without `--consume-commands`), send a command, wait `command_expiry_s` (30 s). | Status transitions `pending → expired` and logs in `mechanical_operations`. |
-| 10 | Degraded engine / camera | Stop `services/ai` (`engine`). | Dashboard shows **`CAMERA OFFLINE`**, **`AI MODEL NOT CONNECTED`**, and **`Detection engine offline`** — never a blank page. |
-| 11 | History & CSV export | Open `/history`, test `1H` / `24H` / `7D`, toggle **Hide simulated**, click **Export Tab CSV** and **Incident Report CSV**. | Charts load cleanly; CSVs open in Microsoft Excel with `source` column intact. |
+| 1 | Normal baseline | `npm run simulate -- --scenario normal` | Ultrasonic distance displays neutrally with `DEMO` badge. Chamber fill shows `Not Configured` unless bounds are set. |
+| 2 | Rising waste | `npm run simulate -- --scenario rising_waste` | Ultrasonic drops toward 5 cm; simulated cycles (`push`) and AI detections appear in Camera & AI and History. |
+| 3 | Waste persisting after push (`STUCK_WASTE`) | `npm run simulate -- --scenario waste_persisting_after_push` | After push cycle, ultrasonic stays `<= 7 cm`; engine escalates to `CONFIRMED_OVERLOADING` + `stuck_waste` alert, then clears with hysteresis above `7 cm`. |
+| 4 | Chamber filling to full | `npm run simulate -- --scenario chamber_filling_to_full` | With `chamber_empty_cm=32` & `chamber_full_cm=6`, triggers `chamber_nearly_full` then `chamber_full` (`CONFIRMED_OVERLOADING`). |
+| 5 | Camera offline | `npm run simulate -- --scenario camera_offline` | Top bar shows `CAMERA OFFLINE`, `camera_offline` alert opens, and fallback cycle without an AI row appears in Camera & AI / Mechanical tables. |
+| 6 | ESP32 offline | `npm run simulate -- --scenario device_offline` | Telemetry goes `STALE`; top bar shows `ESP32 OFFLINE`; `esp32_offline` alert opens. |
+| 7 | Bridge offline | `npm run simulate -- --scenario bridge_offline` | Top bar & Overview banner show `BRIDGE OFFLINE`. |
+| 8 | ESP32 reboot | `npm run simulate -- --scenario esp32_reboot` | `boot_id` changes and `reading_seq` restarts at `1` without collision. |
 
 ---
 
-## Part 2 — Real Hardware End-to-End Checklist
+## 3. Mock Hardware End-to-End Test
 
-Stop the simulator (`Ctrl+C`) and verify `Source: Hardware Only` (or confirm no `DEMO` badges appear).
-
-| # | Check | Action | Expected Result |
-| --- | --- | --- | --- |
-| 1 | ESP32 telemetry | Power on ESP32 flashed with `config.h` (`source="hardware"`). | Readings arrive every 5 s with **no `DEMO` badge**; RSSI, uptime, and `fw` update. |
-| 2 | Ultrasonic median & flow | Wave hand / target at ultrasonic sensor; pour measured water through flow sensor. | Distance tracks smoothly; raw pulses increment on **Live Monitoring** (`No flow` when dry). |
-| 3 | Real servo actuation | On `/mechanical`, confirm & send `push_cycle`, `bypass_open`, `bypass_close` with `OPERATOR_PIN`. | Physical `MG996R` / `SG90` actuates within ~2–3 s within safe angle limits and reports `done`. |
-| 4 | Hardware offline detection | Unplug ESP32 USB power. | Within `stale_timeout_s` (15 s), dashboard marks telemetry `STALE`, node `OFFLINE`, and locks manual controls. |
-| 5 | Camera & YOLO live stream | Start `services/ai` with USB webcam / RTSP camera and `/services/ai/models/best.pt`. | `/camera` displays live MJPEG stream with bounding boxes, ROI coverages, and ~2 s `ai_detections` rows. |
-| 6 | Missing weights fallback | Temporarily rename `best.pt` to `best.pt.bak`. | `/camera` displays `AI MODEL NOT CONNECTED` while continuing to stream raw feed labelled `No AI`. |
-| 7 | Overloading snapshot & signed URL | Hold debris across drain view until smoothed state hits `OVERLOADING`. | Frame uploads to private `snapshots` bucket; event appears on `/camera` and `/history` and opens via signed URL. |
+1. Start `python scripts/mock_camera.py` and `python scripts/mock_main_esp.py`.
+2. Start `npm run dev:all` pointed at `MAIN_ESP_URL=http://127.0.0.1:8012` and `CAMERA_URL=http://127.0.0.1:8149`.
+3. Verify failure modes:
+   - Stop the bridge -> trigger mock cycle -> verify `fallback` push after timeout.
+   - Re-start bridge -> verify `No model` returns `PUSH` (`no-ai`), `image_purged_at` is populated after `done`, and zero images exist in Supabase Storage or the dashboard.

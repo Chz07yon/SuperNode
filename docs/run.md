@@ -1,110 +1,86 @@
-# Tech Nova Smart Drainage — Run, Network, Deployment & Demo-Day Guide
+# Tech Nova Smart Drainage — Run, Hotspot, Static IP & Bring-Up Guide
 
-Goal: fresh clone to running dashboard in under 15 minutes.
+**Hardware scope:** Main ESP32 (ultrasonic sensor + single pusher servo) and ESP32-CAM (on-demand 320x240 RGB565 frame). **Neither the pressure sensor nor the flow sensor is used.**
 
 ---
 
 ## 1. Prerequisites
 
-- **Node.js** `>= 20` (tested on `v24.15.0`) + `npm`
-- **Python** `>= 3.11` (tested on `3.13.17`)
-- An active **Supabase** project (`SUPABASE_URL`, publishable key, secret key)
+- **Node.js** `>= 20` + `npm`
+- **Python** `>= 3.11` (venv recommended in `services/ai/.venv`)
+- Active **Supabase** project (`SUPABASE_URL`, publishable key, secret key)
 
 ---
 
-## 2. Fresh Clone Setup (< 15 Minutes)
+## 2. Fresh Clone Setup
 
-### Step 1 — Install Node Dependencies
+### Step 1 — Install Dependencies
 ```powershell
 npm install
 npm --prefix apps/web install
-```
-
-### Step 2 — Create Python Virtualenv for `/services/ai`
-```powershell
 python -m venv services/ai/.venv
 services/ai/.venv/Scripts/pip install -r services/ai/requirements.txt
 ```
-*(macOS/Linux: `services/ai/.venv/bin/pip install -r services/ai/requirements.txt`)*
 
-### Step 3 — Apply Supabase SQL Migrations (In Order)
-Open the **Supabase SQL Editor** and execute:
-1. `supabase/migrations/001_schema.sql`
-2. `supabase/migrations/002_phase5_decision_engine.sql`
-3. `supabase/migrations/003_phase7_analytics.sql`
-
-### Step 4 — Configure Environment Files
+### Step 2 — Configure Environment Files
 Copy every template and fill in your real keys (never commit `.env*` or `config.h`):
 
 | Template | Copy To | Purpose |
 | --- | --- | --- |
-| `.env.example` | `.env` | Root scripts (`simulate.py`, `register-token`, fallback env) |
+| `.env.example` | `.env` | Root scripts (`simulate.py`, fallback env) |
 | `apps/web/.env.example` | `apps/web/.env.local` | Next.js dashboard + server-only `SUPABASE_SECRET_KEY` + `OPERATOR_PIN` |
-| `services/ai/.env.example` | `services/ai/.env` | FastAPI + OpenCV + YOLO + decision engine |
-| `firmware/smart_drainage_esp32/config.example.h` | `firmware/smart_drainage_esp32/config.h` | ESP32 Wi-Fi, Supabase URL/publishable key, `DEVICE_TOKEN` |
+| `services/ai/.env.example` | `services/ai/.env` | Bridge (`MAIN_ESP_URL`, `CAMERA_URL`, `COLLECT_MODE`, `SUPABASE_SECRET_KEY`) |
+| `firmware/patches/config.example.h` | `config.h` (per sketch) | Wi-Fi credentials + static IPs (no Supabase keys) |
 
-### Step 5 — Register `DEVICE_TOKEN`
-```powershell
-npm run register-token
-```
-Verify security & Realtime setup:
-```powershell
-npm run verify:phase1
-```
+> **Important (`COLLECT_MODE`):** `services/ai/.env.example` sets `COLLECT_MODE=ON` for training-frame capture into local `/dataset/raw` on the laptop. **Switch `COLLECT_MODE=OFF` for deployment.**
 
-### Step 6 — One-Command Start
+### Step 3 — One-Command Start
 ```powershell
 npm run dev:all
 ```
 - Next.js Dashboard: `http://localhost:3000`
-- Python AI + Decision Engine: `http://localhost:8000` (`GET /status`, `GET /stream`)
-
-*(If running simulator without physical camera/ESP32, open a second terminal and run `npm run simulate -- --scenario escalation_cycle --consume-commands`.)*
-
----
-
-## 3. Phone Hotspot Setup (Shared Network for ESP32 & Laptop)
-
-At a hackathon / build-a-thon venue, campus Wi-Fi often blocks device-to-device traffic or uses enterprise auth that ESP32 cannot join. Use a phone hotspot:
-
-1. **Enable 2.4 GHz Hotspot Band:** ESP32 only supports **2.4 GHz Wi-Fi** (not 5 GHz-only hotspots). On iPhone enable *Maximize Compatibility*; on Android select *2.4 GHz band*.
-2. **Connect Laptop + ESP32:** Put the same hotspot SSID & password in `firmware/smart_drainage_esp32/config.h`, and connect the laptop running `services/ai` to that same hotspot.
-3. **If using ESP32-CAM (`CAMERA_SOURCE=http://<esp32-cam-ip>:81/stream`):**
-   - Check the ESP32-CAM serial monitor for its hotspot IP.
-   - Open Windows Firewall / macOS Firewall if needed for outbound HTTP to the ESP32-CAM and inbound port `8000` if viewing from another local device.
-4. **Supabase HTTPS:** Both laptop and ESP32 reach Supabase directly over outbound HTTPS (`443`) through the hotspot cellular connection — no inbound ports on the laptop are needed for Supabase.
+- Local Bridge + Decision Engine: `http://localhost:8000` (`GET /health`, `GET /status`, `POST /reload-model`)
+- Dashboard only: `npm run dev`
 
 ---
 
-## 4. Deployment Notes (Vercel + Mixed-Content Warning)
+## 3. Hotspot & Static IP Setup
 
-- **Dashboard (`apps/web`) on Vercel:**
-  - Set Vercel **Root Directory** to `apps/web`.
-  - Add server-side env vars in Vercel Project Settings: `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SECRET_KEY`, `OPERATOR_PIN`, and `AI_SERVICE_URL`.
-- **AI Service (`services/ai`) stays local** next to the physical camera.
-- **CRITICAL — HTTPS Mixed Content Block:**
-  - A Vercel-hosted dashboard loads over **`https://`**.
-  - Browsers **block** an `https://` page from loading an `http://localhost:8000/stream` or `http://192.168.x.x:8000/stream` `<img>` MJPEG feed (mixed content error).
-  - **Option A (Recommended for Demo):** Run the dashboard locally (`npm run dev:all` on `http://localhost:3000`). Both dashboard and stream are local HTTP with zero latency or tunnel dependency.
-  - **Option B (Remote Vercel Demo via Secure Tunnel):** Expose the local AI service over HTTPS using Cloudflare Tunnel:
-    ```powershell
-    cloudflared tunnel --url http://localhost:8000
-    ```
-    Copy the generated `https://<random>.trycloudflare.com` URL into Vercel's `AI_SERVICE_URL` env var and redeploy.
+1. Enable a **2.4 GHz** Wi-Fi hotspot on your laptop or phone (ESP32 does not support 5 GHz-only hotspots).
+2. Assign or reserve static IPs on the same subnet (example):
+   - Main ESP32 (`MAIN_ESP_URL`): `http://10.78.165.12`
+   - ESP32-CAM (`CAMERA_URL`): `http://10.78.165.149`
+3. Put those exact URLs in `services/ai/.env` (never hardcode IPs in code), and configure matching static IPs in `config.h`.
+4. The browser **never** contacts either ESP32 directly; only the laptop bridge polls them on the hotspot and writes metadata to Supabase over outbound HTTPS (`443`).
 
 ---
 
-## 5. Demo-Day Checklist
+## 4. Bring-Up Order (Mocks -> Camera -> Full Chain)
 
-Run through this 5-minute check before judges arrive:
+1. **Mocks first (no hardware):**
+   - Terminal 1: `python scripts/mock_camera.py --port 8149`
+   - Terminal 2: `python scripts/mock_main_esp.py --port 8012 --camera-url http://127.0.0.1:8149`
+   - Terminal 3: set `MAIN_ESP_URL=http://127.0.0.1:8012` and `CAMERA_URL=http://127.0.0.1:8149`, then run `npm run dev:all`.
+   - Trigger a mock cycle: `Invoke-RestMethod -Method Post http://127.0.0.1:8012/debug/trigger-cycle` and confirm `cycles`, `ai_detections` (`verdict_reason='no-ai'`, `image_purged_at` set), and `readings` appear in the dashboard.
+2. **Real ESP32-CAM + Bridge:**
+   - Flash `camera_esp32_verdict.patch` onto the ESP32-CAM, set `CAMERA_URL=http://<camera-static-ip>`, verify `GET http://<camera-static-ip>/status` and `GET /frame` (`153,600` bytes).
+3. **Full hardware chain:**
+   - Flash `main_esp32_bridge.patch` onto the Main ESP32, set `MAIN_ESP_URL=http://<main-static-ip>`, verify `GET http://<main-static-ip>/status`, `GET /readings?since=0`, and test:
+     - **Bridge down** -> Main ESP32 falls back to pushing after `VERDICT_TIMEOUT_MS` (10 s) with `outcome='fallback'`.
+     - **Camera unplugged** -> Main ESP32 falls back immediately; dashboard shows `CAMERA OFFLINE`.
+     - **Wi-Fi drop / reboot** -> Main ESP32 buffers 50 readings in RAM, generates a new `boot_id`, and bridge catches up + back-calculates `created_at`.
 
-- [ ] **Supabase project is active (not paused)** — open Supabase Dashboard and verify `readings` responds.
-- [ ] **`DEVICE_TOKEN` registered** (`npm run register-token`) and matches `config.h` on the flashed ESP32.
-- [ ] **Calibration & mappings entered in Devices & Settings (`/settings`)**:
-  - `flow_pulses_per_litre` (bench measured)
-  - `chamber_empty_cm` & `chamber_full_cm` + `chamber_nearly_full_pct`
-  - `servo_debris_pusher` & `servo_bypass_gate` (`MG996R` / `SG90`)
-- [ ] **ROI zones drawn** on **Camera & AI → Configure ROI Zones** (`roi_primary_zone`, `roi_secondary_zone`).
-- [ ] **Camera source working** (`CAMERA_SOURCE` live) and `/services/ai/models/best.pt` present.
-- [ ] **Simulator is OFF** (`Ctrl+C` stopped) and dashboard source filter is set to **Hardware Only** (no `DEMO` badges).
-- [ ] **External `MG996R` 5V–6V ≥ 3A supply** powered on with **shared `GND`** connected to ESP32.
+---
+
+## 5. MANUAL STEPS (Only You Can Perform These)
+
+- [ ] **Export CSV backups** of `alerts`, `events`, and `readings` from Supabase Dashboard before running migration `004`.
+- [ ] **Run the read-only flow-row `SELECT` query** in Supabase SQL Editor to verify zero unexpected `source = 'hardware'` flow rows exist.
+- [ ] **Run SQL migrations manually in exact order** in Supabase SQL Editor:
+  1. `supabase/migrations/004_remove_flow_sensor.sql`
+  2. `supabase/migrations/005_bridge_ephemeral_images.sql` (amended)
+  3. `supabase/migrations/006_drop_legacy_ingest_overload.sql` *(run LAST, only after no legacy client sends flow fields)*
+- [ ] **Delete `snapshots` and `review` Storage buckets manually** in Supabase Dashboard -> Storage (empty objects first; SQL migrations cannot delete buckets).
+- [ ] **Configure static IPs** on your hotspot/DHCP or inside `config.h` (`MAIN_ESP_URL`, `CAMERA_URL`).
+- [ ] **Apply firmware patches by hand** from `/firmware/patches` to your two original Arduino sketches, and **remove any hardcoded Wi-Fi password lines** before sharing any sketch.
+- [ ] **Keep the Supabase project active** (unpaused) before demos and testing.

@@ -38,7 +38,7 @@ Keep class names lowercase snake_case so dashboard labels and `ai_detections.met
 ## 3. Dataset & Camera Framing Notes
 
 1. **Match the Physical Angle:** Capture training frames from the exact mounting angle and height facing the drain channel and primary/secondary stationary filters. Overhead/oblique lab bench images generalize poorly if the deployed angle differs.
-2. **Include Wet & Low-Light Conditions:** Collect frames under dry drain (`No flow`), running water glare/reflections, wet debris clinging to the mesh, and partial shadow.
+2. **Include Wet & Low-Light Conditions:** Collect frames under dry drain conditions, running water glare/reflections, wet debris clinging to the mesh, and partial shadow. (Note: neither a flow sensor nor a pressure sensor is used.)
 3. **Hard Negatives:** Include clean-water / empty-channel / stationary-filter frames with zero labels so the model does not falsely classify filter mesh bars or water ripples as debris.
 4. **ROI Alignment:** After mounting the camera physically, open **Camera & AI → Configure ROI Zones** in the dashboard and draw the **Primary-Filter Zone** and **Secondary-Filter Zone** rectangles over a live snapshot. Coordinates are saved normalized (`0..1`) in `settings`, so keep camera resolution aspect ratio consistent.
 

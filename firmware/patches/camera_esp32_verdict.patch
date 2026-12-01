@@ -1,0 +1,64 @@
+/*
+ * PATCH GUIDE FOR ESP32-CAM SKETCH
+ * Apply manually to your ESP32-CAM Arduino sketch.
+ * Include git-ignored "config.h" (copied from firmware/patches/config.example.h).
+ *
+ * Keeps existing /capture, /frame, /status, /delete working (RGB565 QVGA 153,600 bytes).
+ * Adds:
+ *   - GET /verdict?v=<n>&push=<0|1>  (200 OK if n == current pending frame version, else 409)
+ *   - GET /verdict-status            -> "PUSH:<n>", "SKIP:<n>", or "PENDING"
+ * Clears verdict state on /delete and on a new /capture.
+ */
+
+#include <WebServer.h>
+#include "config.h"
+
+extern WebServer server;
+extern volatile uint32_t g_frameVersion; // incremented on each /capture
+extern volatile bool g_framePending;     // true after /capture until /delete
+
+static String g_verdictStatus = "PENDING"; // "PENDING" | "PUSH:<n>" | "SKIP:<n>"
+
+// Call inside your existing /capture handler right after incrementing g_frameVersion and setting g_framePending = true:
+inline void resetVerdictOnCapture() {
+  g_verdictStatus = "PENDING";
+}
+
+// Call inside your existing /delete handler right after freeing frame buffer and setting g_framePending = false:
+inline void resetVerdictOnDelete() {
+  g_verdictStatus = "PENDING";
+}
+
+void handleVerdict() {
+  if (!server.hasArg("v") || !server.hasArg("push")) {
+    server.send(400, "text/plain", "MISSING_PARAMS");
+    return;
+  }
+  uint32_t requestedVersion = (uint32_t)strtoul(server.arg("v").c_str(), nullptr, 10);
+  int pushFlag = server.arg("push").toInt();
+  if (pushFlag != 0 && pushFlag != 1) {
+    server.send(400, "text/plain", "INVALID_PUSH_FLAG");
+    return;
+  }
+
+  if (!g_framePending || requestedVersion != g_frameVersion) {
+    server.send(409, "text/plain", "STALE_OR_NO_PENDING_FRAME");
+    return;
+  }
+
+  g_verdictStatus = String(pushFlag == 1 ? "PUSH:" : "SKIP:") + String(requestedVersion);
+  server.send(200, "text/plain", g_verdictStatus);
+}
+
+void handleVerdictStatus() {
+  server.send(200, "text/plain", g_verdictStatus);
+}
+
+// IN setup():
+// #if USE_STATIC_IP
+//   WiFi.config(IPAddress(CAMERA_ESP_IP), IPAddress(GATEWAY_IP), IPAddress(SUBNET_MASK), IPAddress(DNS_IP));
+// #endif
+//   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+//   server.on("/verdict", HTTP_GET, handleVerdict);
+//   server.on("/verdict-status", HTTP_GET, handleVerdictStatus);
+//   // Keep existing /capture, /frame, /status ("READY:<n>" or "IDLE"), /delete routes.
