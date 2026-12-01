@@ -4,6 +4,7 @@
   "private": true,
   "description": "Tech Nova Smart Drainage operational dashboard, AI waste-detection service, ESP32 firmware, and Supabase contract.",
   "scripts": {
+    "dev": "npm --prefix apps/web run dev",
     "dev:all": "concurrently -n web,ai -c cyan,yellow \"npm --prefix apps/web run dev\" \"node scripts/run_ai.mjs\"",
     "engine": "python -m services.ai.engine_runner",
     "test": "npm run test:engine && npm --prefix apps/web run test",
