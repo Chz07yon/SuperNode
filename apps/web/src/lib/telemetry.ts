@@ -1,8 +1,11 @@
 import type {
   AiServiceStatus,
   AlertRow,
+  BridgeHeartbeat,
+  CycleRow,
+  DecisionEngineState,
   ParsedSettings,
-  ReadingWithFlowRow,
+  ReadingRow,
   ServoModel,
   SettingRow,
 } from "./types";
@@ -35,18 +38,36 @@ export function parseSettings(rows: SettingRow[]): ParsedSettings {
   }
 
   const staleRaw = parsePositiveNumber(map.get("stale_timeout_s"));
+  const janitorRaw = parsePositiveNumber(map.get("janitor_ttl_seconds"));
+  const rearmRaw = parsePositiveNumber(map.get("rearm_distance_cm"));
+  const detectRaw = parsePositiveNumber(map.get("detect_distance_cm"));
+  const rawCollect = (map.get("collect_mode") || "").trim().toUpperCase();
 
   return {
-    flowPulsesPerLitre: parsePositiveNumber(map.get("flow_pulses_per_litre")),
     chamberEmptyCm: parsePositiveNumber(map.get("chamber_empty_cm")),
     chamberFullCm: parseNonNegativeNumber(map.get("chamber_full_cm")),
     chamberNearlyFullPct: parsePositiveNumber(map.get("chamber_nearly_full_pct")),
-    staleTimeoutS: staleRaw ?? 15,
-    blockageFlowDropPct: parsePositiveNumber(map.get("blockage_flow_drop_pct")),
-    blockageMinAiConfidence: parsePositiveNumber(map.get("blockage_min_ai_confidence")),
-    blockagePersistenceWindowS: parsePositiveNumber(
-      map.get("blockage_persistence_window_s")
+    rearmDistanceCm: rearmRaw ?? 7,
+    detectDistanceCm: detectRaw ?? 5,
+    staleTimeoutS: staleRaw ?? 30,
+    janitorTtlSeconds: janitorRaw ?? 60,
+    retentionDays: parsePositiveNumber(map.get("retention_days")),
+    collectMode: rawCollect === "ON" ? "ON" : "OFF",
+    highAccumulationConsecutiveCaptures: parsePositiveNumber(
+      map.get("high_accumulation_consecutive_captures")
     ),
+    stuckWasteConsecutiveReadings: parsePositiveNumber(
+      map.get("stuck_waste_consecutive_readings")
+    ),
+    pushCyclesPerHourLimit: parsePositiveNumber(
+      map.get("push_cycles_per_hour_limit")
+    ),
+    clearHysteresisCaptures: parsePositiveNumber(
+      map.get("clear_hysteresis_captures")
+    ),
+    minObjectCount: parsePositiveNumber(map.get("min_object_count")),
+    minCoveragePct: parsePositiveNumber(map.get("min_coverage_pct")),
+    minConfidence: parsePositiveNumber(map.get("min_confidence")),
     servoDebrisPusher: parseServo(map.get("servo_debris_pusher")),
     servoBypassGate: parseServo(map.get("servo_bypass_gate")),
   };
@@ -59,7 +80,13 @@ export interface ChamberComputation {
   fillPct: number | null;
   remainingCm: number | null;
   usableSpanCm: number | null;
-  statusLabel: "Uncalibrated" | "Sensor Dropout" | "Normal" | "Filling" | "Nearly Full" | "Full";
+  statusLabel:
+    | "Uncalibrated"
+    | "Sensor Dropout"
+    | "Normal"
+    | "Filling"
+    | "Nearly Full"
+    | "Full";
 }
 
 export function computeChamberFill(
@@ -118,7 +145,7 @@ export function computeChamberFill(
     fillPct >= settings.chamberNearlyFullPct
   ) {
     statusLabel = "Nearly Full";
-  } else if (fillPct >= 25) {
+  } else if (fillPct >= 40) {
     statusLabel = "Filling";
   }
 
@@ -131,97 +158,6 @@ export function computeChamberFill(
     usableSpanCm: Number(span.toFixed(1)),
     statusLabel,
   };
-}
-
-export interface FlowDisplay {
-  state: "no_data" | "dropout" | "no_flow" | "uncalibrated" | "live";
-  primaryText: string;
-  secondaryText: string;
-  flowLMin: number | null;
-  pulsesPerSec: number | null;
-}
-
-export function computeReadingFlow(
-  reading: ReadingWithFlowRow | null,
-  flowPulsesPerLitre: number | null
-): FlowDisplay {
-  if (!reading) {
-    return {
-      state: "no_data",
-      primaryText: "No data",
-      secondaryText: "Awaiting reading",
-      flowLMin: null,
-      pulsesPerSec: null,
-    };
-  }
-
-  if (reading.flow_pulses === null || reading.flow_interval_ms === null || reading.flow_interval_ms <= 0) {
-    return {
-      state: "dropout",
-      primaryText: "Sensor dropout",
-      secondaryText: "Flow pulse data missing",
-      flowLMin: null,
-      pulsesPerSec: null,
-    };
-  }
-
-  const pulsesPerSec =
-    reading.pulses_per_sec !== null
-      ? Number(reading.pulses_per_sec)
-      : Number((reading.flow_pulses / (reading.flow_interval_ms / 1000)).toFixed(2));
-
-  if (reading.flow_pulses === 0) {
-    return {
-      state: "no_flow",
-      primaryText: "No flow",
-      secondaryText:
-        flowPulsesPerLitre !== null
-          ? "0.00 L/min (0 pulses/sec — dry channel)"
-          : "0.00 pulses/sec (dry channel)",
-      flowLMin: 0,
-      pulsesPerSec: 0,
-    };
-  }
-
-  if (flowPulsesPerLitre === null) {
-    return {
-      state: "uncalibrated",
-      primaryText: "Uncalibrated",
-      secondaryText: `${pulsesPerSec.toFixed(2)} pulses/sec`,
-      flowLMin: null,
-      pulsesPerSec,
-    };
-  }
-
-  const computedLMin =
-    reading.flow_l_min !== null
-      ? Number(reading.flow_l_min)
-      : Number((((pulsesPerSec * 60) / flowPulsesPerLitre)).toFixed(2));
-
-  return {
-    state: "live",
-    primaryText: `${computedLMin.toFixed(2)} L/min`,
-    secondaryText: `${pulsesPerSec.toFixed(2)} pulses/sec`,
-    flowLMin: computedLMin,
-    pulsesPerSec,
-  };
-}
-
-export function computeTotalLitres(
-  readings: ReadingWithFlowRow[],
-  flowPulsesPerLitre: number | null
-): number | null {
-  if (flowPulsesPerLitre === null || flowPulsesPerLitre <= 0) return null;
-  let totalPulses = 0;
-  let hasAny = false;
-  for (const r of readings) {
-    if (r.flow_pulses !== null && r.flow_pulses >= 0) {
-      totalPulses += r.flow_pulses;
-      hasAny = true;
-    }
-  }
-  if (!hasAny) return 0;
-  return Number((totalPulses / flowPulsesPerLitre).toFixed(2));
 }
 
 export function formatUptime(uptimeS: number | null | undefined): string {
@@ -265,14 +201,17 @@ export interface SystemBannerState {
 }
 
 export function deriveSystemBanner(params: {
-  latestReading: ReadingWithFlowRow | null;
+  latestReading: ReadingRow | null;
   ageSeconds: number | null;
   isStale: boolean;
   settings: ParsedSettings;
   chamber: ChamberComputation;
-  flow: FlowDisplay;
   activeAlerts: AlertRow[];
   aiStatus: AiServiceStatus;
+  bridgeOnline: boolean;
+  bridgeHeartbeat: BridgeHeartbeat | null;
+  engineState: DecisionEngineState | null;
+  latestCycle: CycleRow | null;
 }): SystemBannerState {
   const {
     latestReading,
@@ -280,9 +219,12 @@ export function deriveSystemBanner(params: {
     isStale,
     settings,
     chamber,
-    flow,
     activeAlerts,
     aiStatus,
+    bridgeOnline,
+    bridgeHeartbeat,
+    engineState,
+    latestCycle,
   } = params;
 
   const criticalAlerts = activeAlerts.filter((a) => a.severity === "critical");
@@ -293,7 +235,18 @@ export function deriveSystemBanner(params: {
       label: "Critical",
       reason: `${criticalAlerts.length} critical alert(s) active — ${first.title}: ${first.message}`,
       recommendedAction:
-        "Inspect the Alerts page immediately, verify drain channel flow, and dispatch bypass/pusher actuation if safe.",
+        engineState?.recommended_action ||
+        "Inspect filters, check pusher, and empty chamber if full.",
+    };
+  }
+
+  if (!bridgeOnline) {
+    return {
+      level: "critical",
+      label: "Critical",
+      reason: "BRIDGE OFFLINE — no recent bridge heartbeat received. ESP32s fall back to local ultrasonic cleaning.",
+      recommendedAction:
+        "Start the laptop bridge service (`npm run dev:all`) on the hotspot and check camera connection.",
     };
   }
 
@@ -301,9 +254,9 @@ export function deriveSystemBanner(params: {
     return {
       level: "attention",
       label: "Attention",
-      reason: "No telemetry readings have been received for this node yet.",
+      reason: "No ultrasonic readings have been received for this node yet.",
       recommendedAction:
-        "Power on the ESP32 controller or run the simulator (`npm run simulate`) to begin streaming readings.",
+        "Check ESP32 power/Wi-Fi or run `npm run simulate` to emit test readings.",
     };
   }
 
@@ -311,19 +264,28 @@ export function deriveSystemBanner(params: {
     return {
       level: "critical",
       label: "Critical",
-      reason: `Device OFFLINE — no reading received for ${ageSeconds ?? ">"}s (timeout is ${settings.staleTimeoutS}s). Telemetry is STALE.`,
+      reason: `ESP32 OFFLINE — no reading received for ${ageSeconds ?? ">"}s (timeout ${settings.staleTimeoutS}s). Telemetry is STALE.`,
       recommendedAction:
-        "Check ESP32 power, Wi-Fi connectivity, and HTTPS RPC logs before relying on sensor readings.",
+        "Check pusher/ESP32 power and Wi-Fi hotspot connectivity, then check camera connection.",
     };
   }
 
-  if (chamber.statusLabel === "Full") {
+  const cameraOnline = bridgeHeartbeat ? bridgeHeartbeat.camera_online : aiStatus.cameraOnline;
+  if (!cameraOnline) {
+    return {
+      level: "attention",
+      label: "Attention",
+      reason: "CAMERA OFFLINE — bridge cannot reach ESP32-CAM; cycles will fall back to ultrasonic-only push.",
+      recommendedAction: "Check camera power and hotspot IP.",
+    };
+  }
+
+  if (chamber.calibrated && chamber.statusLabel === "Full") {
     return {
       level: "critical",
       label: "Critical",
-      reason: `Removable collection chamber is FULL (${chamber.fillPct}% capacity reached).`,
-      recommendedAction:
-        "Empty and clean the collection chamber, then record cleaning in History & Analytics.",
+      reason: `Collection chamber is FULL (${chamber.fillPct}%).`,
+      recommendedAction: "Empty chamber immediately and inspect filters.",
     };
   }
 
@@ -335,69 +297,53 @@ export function deriveSystemBanner(params: {
       label: "Attention",
       reason: `${warningAlerts.length} warning alert(s) active — ${first.title}: ${first.message}`,
       recommendedAction:
-        "Review the active warning in Alerts and inspect the channel or collection chamber.",
+        engineState?.recommended_action || "Inspect filters and check camera/pusher status.",
     };
   }
 
-  if (chamber.statusLabel === "Nearly Full") {
+  if (chamber.calibrated && chamber.statusLabel === "Nearly Full") {
     return {
       level: "attention",
       label: "Attention",
       reason: `Collection chamber is nearly full (${chamber.fillPct}%, threshold ${settings.chamberNearlyFullPct}%).`,
-      recommendedAction:
-        "Schedule chamber emptying soon or inspect incoming debris load.",
+      recommendedAction: "Empty chamber soon and inspect filters.",
     };
   }
 
-  if (chamber.dropout || flow.state === "dropout") {
-    const missing = [
-      chamber.dropout ? "ultrasonic sensor" : null,
-      flow.state === "dropout" ? "flow pulse sensor" : null,
-    ]
-      .filter(Boolean)
-      .join(" and ");
+  if (chamber.dropout) {
     return {
       level: "attention",
       label: "Attention",
-      reason: `Sensor dropout reported on ${missing} while ESP32 heartbeat remains online.`,
-      recommendedAction:
-        "Inspect physical wiring and sensor power leads on the affected hardware channel.",
+      reason: "Ultrasonic sensor reading is NULL (Sensor Dropout) while ESP32 heartbeat is online.",
+      recommendedAction: "Check ultrasonic wiring and inspect filters.",
     };
   }
 
-  const missingConfig: string[] = [];
-  if (!chamber.calibrated) missingConfig.push("chamber empty/full distances");
-  if (settings.flowPulsesPerLitre === null) missingConfig.push("flow pulses/litre");
-  if (!settings.servoDebrisPusher || !settings.servoBypassGate) {
-    missingConfig.push("servo assignments");
-  }
-
-  if (missingConfig.length > 0) {
-    return {
-      level: "attention",
-      label: "Attention",
-      reason: `Node is online, but calibration/mapping is incomplete (${missingConfig.join(", ")}).`,
-      recommendedAction:
-        "Open Devices & Settings to enter measured chamber bounds, flow pulse calibration, and servo mappings.",
-    };
-  }
-
-  const aiNote = !aiStatus.cameraOnline
-    ? " Camera is currently offline."
-    : !aiStatus.modelConnected
-    ? " AI model is not connected."
+  const modelConnected = bridgeHeartbeat
+    ? bridgeHeartbeat.model_connected
+    : aiStatus.modelConnected;
+  const distText =
+    latestReading.ultrasonic_cm !== null
+      ? `${Number(latestReading.ultrasonic_cm).toFixed(1)} cm`
+      : "—";
+  const chamberNote = chamber.calibrated
+    ? ` Chamber ${chamber.fillPct}% (${chamber.statusLabel}).`
+    : "";
+  const cycleNote = latestCycle
+    ? ` Last cycle ${latestCycle.cycle_id}: ${latestCycle.outcome}.`
+    : "";
+  const aiNote = !modelConnected
+    ? " AI MODEL NOT CONNECTED (ultrasonic-only PUSH active)."
+    : engineState?.ai_summary
+    ? ` Camera: ${engineState.ai_summary}.`
     : "";
 
-  const flowNote =
-    flow.state === "no_flow"
-      ? "Channel reports No flow (dry drain — normal)."
-      : `Flow at ${flow.primaryText}.`;
-
   return {
-    level: "normal",
-    label: "Normal",
-    reason: `Telemetry is live (${ageSeconds ?? 0}s old). Chamber at ${chamber.fillPct}% (${chamber.statusLabel}). ${flowNote}${aiNote}`,
+    level: modelConnected ? "normal" : "attention",
+    label: modelConnected ? "Normal" : "Attention",
+    reason: `Bridge & ESP32 live (${ageSeconds ?? 0}s old). Ultrasonic distance ${distText}.${chamberNote}${cycleNote}${aiNote}`,
     recommendedAction:
-      "No operator intervention required. Continue standard monitoring.",
+      engineState?.recommended_action ||
+      "Inspect filters on routine schedule.",
   };
 }

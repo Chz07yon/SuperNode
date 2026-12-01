@@ -10,25 +10,22 @@ import React, {
 } from "react";
 import {
   computeChamberFill,
-  computeReadingFlow,
-  computeTotalLitres,
   deriveSystemBanner,
   type ChamberComputation,
-  type FlowDisplay,
   type SystemBannerState,
 } from "@/lib/telemetry";
 import type {
   AiDetectionRow,
   AiServiceStatus,
   AlertRow,
+  BridgeHeartbeat,
   ChamberHistoryRow,
-  CommandRow,
+  CycleRow,
   DecisionEngineState,
   EventRow,
   MaintenanceRecordRow,
-  MechanicalOperationRow,
   ParsedSettings,
-  ReadingWithFlowRow,
+  ReadingRow,
   SettingRow,
   SourceFilter,
 } from "@/lib/types";
@@ -47,8 +44,8 @@ interface NodeContextValue {
   settingsRows: SettingRow[];
   settings: ParsedSettings;
   refetchSettings: () => Promise<void>;
-  latestReading: ReadingWithFlowRow | null;
-  recentReadings: ReadingWithFlowRow[];
+  latestReading: ReadingRow | null;
+  recentReadings: ReadingRow[];
   ageSeconds: number | null;
   isStale: boolean;
   isOnline: boolean;
@@ -57,21 +54,23 @@ interface NodeContextValue {
   connectionState: RealtimeConnectionState;
   refetchReadings: () => Promise<void>;
   chamber: ChamberComputation;
-  flow: FlowDisplay;
-  totalLitres: number | null;
   alerts: AlertRow[];
   activeAlerts: AlertRow[];
   refetchAlerts: () => Promise<void>;
   events: EventRow[];
-  commands: CommandRow[];
-  refetchCommands: () => Promise<void>;
+  cycles: CycleRow[];
+  refetchCycles: () => Promise<void>;
   aiDetections: AiDetectionRow[];
-  mechanicalOperations: MechanicalOperationRow[];
   chamberHistory: ChamberHistoryRow[];
   maintenanceRecords: MaintenanceRecordRow[];
   refetchMaintenance: () => Promise<void>;
   aiStatus: AiServiceStatus;
   refreshAiStatus: () => Promise<void>;
+  bridgeHeartbeat: BridgeHeartbeat | null;
+  bridgeOnline: boolean;
+  bridgeAgeSeconds: number | null;
+  cameraOnline: boolean;
+  modelConnected: boolean;
   engineState: DecisionEngineState | null;
   engineOnline: boolean;
   engineAgeSeconds: number | null;
@@ -82,18 +81,14 @@ const NodeContext = createContext<NodeContextValue | null>(null);
 
 const DEFAULT_AI_STATUS: AiServiceStatus = {
   serviceReachable: false,
+  bridgeOnline: false,
+  mainEspOnline: false,
   cameraOnline: false,
   modelConnected: false,
-  streamUrl: null,
-  fps: 0,
-  accumulationLevel: "NORMAL",
-  overallCoveragePct: 0,
-  primaryZoneCoveragePct: null,
-  secondaryZoneCoveragePct: null,
-  objectCount: 0,
-  counts: {},
-  lastFrameAt: null,
-  detail: "Checking AI service...",
+  modelVersion: "none",
+  collectMode: false,
+  lastBeat: null,
+  detail: "Checking bridge service...",
 };
 
 export function NodeProvider({ children }: { children: React.ReactNode }) {
@@ -125,11 +120,6 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
     refetch: refetchReadings,
   } = useLatestReading(nodeId, settings.staleTimeoutS, sourceFilter, 200);
 
-  // When flow calibration changes in settings, re-query readings_with_flow
-  useEffect(() => {
-    void refetchReadings();
-  }, [settings.flowPulsesPerLitre, refetchReadings]);
-
   const { data: alerts, refetch: refetchAlerts } = useRealtimeTable<AlertRow>(
     "alerts",
     {
@@ -149,14 +139,16 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
     limit: 100,
   });
 
-  const { data: commands, refetch: refetchCommands } =
-    useRealtimeTable<CommandRow>("commands", {
+  const { data: cycles, refetch: refetchCycles } = useRealtimeTable<CycleRow>(
+    "cycles",
+    {
       nodeId,
       sourceFilter,
       orderBy: "created_at",
       ascending: false,
-      limit: 50,
-    });
+      limit: 60,
+    }
+  );
 
   const { data: aiDetections } = useRealtimeTable<AiDetectionRow>(
     "ai_detections",
@@ -165,18 +157,9 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
       sourceFilter,
       orderBy: "created_at",
       ascending: false,
-      limit: 50,
+      limit: 60,
     }
   );
-
-  const { data: mechanicalOperations } =
-    useRealtimeTable<MechanicalOperationRow>("mechanical_operations", {
-      nodeId,
-      sourceFilter,
-      orderBy: "created_at",
-      ascending: false,
-      limit: 50,
-    });
 
   const { data: chamberHistory } = useRealtimeTable<ChamberHistoryRow>(
     "chamber_history",
@@ -213,7 +196,7 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
     } catch {
       setAiStatus({
         ...DEFAULT_AI_STATUS,
-        detail: "AI service unreachable",
+        detail: "Bridge service unreachable",
       });
     }
   }, []);
@@ -238,19 +221,44 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
     [latestReading?.ultrasonic_cm, settings]
   );
 
-  const flow = useMemo(
-    () => computeReadingFlow(latestReading, settings.flowPulsesPerLitre),
-    [latestReading, settings.flowPulsesPerLitre]
-  );
-
-  const totalLitres = useMemo(
-    () => computeTotalLitres(recentReadings, settings.flowPulsesPerLitre),
-    [recentReadings, settings.flowPulsesPerLitre]
-  );
-
   const activeAlerts = useMemo(
     () => alerts.filter((a) => a.status === "active"),
     [alerts]
+  );
+
+  const bridgeHeartbeat = useMemo<BridgeHeartbeat | null>(() => {
+    const row = settingsRows.find((r) => r.key === "bridge_heartbeat");
+    if (!row?.value) return null;
+    try {
+      return JSON.parse(row.value) as BridgeHeartbeat;
+    } catch {
+      return null;
+    }
+  }, [settingsRows]);
+
+  const bridgeAgeSeconds = useMemo(() => {
+    const tsRaw = bridgeHeartbeat?.last_beat || aiStatus.lastBeat;
+    if (!tsRaw) return null;
+    const ts = Date.parse(tsRaw);
+    if (!Number.isFinite(ts)) return null;
+    return Math.max(0, Math.floor((nowMs - ts) / 1000));
+  }, [bridgeHeartbeat?.last_beat, aiStatus.lastBeat, nowMs]);
+
+  const bridgeOnline = Boolean(
+    aiStatus.bridgeOnline ||
+      (bridgeHeartbeat?.bridge_online &&
+        bridgeAgeSeconds !== null &&
+        bridgeAgeSeconds <= 25)
+  );
+
+  const cameraOnline = bridgeOnline
+    ? Boolean(
+        bridgeHeartbeat ? bridgeHeartbeat.camera_online : aiStatus.cameraOnline
+      )
+    : false;
+
+  const modelConnected = Boolean(
+    bridgeHeartbeat ? bridgeHeartbeat.model_connected : aiStatus.modelConnected
   );
 
   const engineState = useMemo<DecisionEngineState | null>(() => {
@@ -271,7 +279,7 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
   }, [engineState?.last_beat, nowMs]);
 
   const engineOnline =
-    engineAgeSeconds !== null && engineAgeSeconds <= 20;
+    engineAgeSeconds !== null && engineAgeSeconds <= 25;
 
   const banner = useMemo(
     () =>
@@ -281,9 +289,12 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
         isStale,
         settings,
         chamber,
-        flow,
         activeAlerts,
         aiStatus,
+        bridgeOnline,
+        bridgeHeartbeat,
+        engineState,
+        latestCycle: cycles[0] || null,
       }),
     [
       latestReading,
@@ -291,9 +302,12 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
       isStale,
       settings,
       chamber,
-      flow,
       activeAlerts,
       aiStatus,
+      bridgeOnline,
+      bridgeHeartbeat,
+      engineState,
+      cycles,
     ]
   );
 
@@ -315,21 +329,23 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
     connectionState,
     refetchReadings,
     chamber,
-    flow,
-    totalLitres,
     alerts,
     activeAlerts,
     refetchAlerts,
     events,
-    commands,
-    refetchCommands,
+    cycles,
+    refetchCycles,
     aiDetections,
-    mechanicalOperations,
     chamberHistory,
     maintenanceRecords,
     refetchMaintenance,
     aiStatus,
     refreshAiStatus,
+    bridgeHeartbeat,
+    bridgeOnline,
+    bridgeAgeSeconds,
+    cameraOnline,
+    modelConnected,
     engineState,
     engineOnline,
     engineAgeSeconds,

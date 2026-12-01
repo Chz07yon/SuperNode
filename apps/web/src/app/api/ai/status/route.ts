@@ -1,29 +1,18 @@
 import { NextResponse } from "next/server";
-import type { AccumulationLevel, AiServiceStatus } from "@/lib/types";
+import type { AiServiceStatus } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
-
-const VALID_LEVELS = new Set<AccumulationLevel>([
-  "NORMAL",
-  "MODERATE",
-  "HIGH",
-  "OVERLOADING",
-]);
 
 function makeOffline(detail: string): AiServiceStatus {
   return {
     serviceReachable: false,
+    bridgeOnline: false,
+    mainEspOnline: false,
     cameraOnline: false,
     modelConnected: false,
-    streamUrl: null,
-    fps: 0,
-    accumulationLevel: "NORMAL",
-    overallCoveragePct: 0,
-    primaryZoneCoveragePct: null,
-    secondaryZoneCoveragePct: null,
-    objectCount: 0,
-    counts: {},
-    lastFrameAt: null,
+    modelVersion: "none",
+    collectMode: false,
+    lastBeat: null,
     detail,
   };
 }
@@ -44,53 +33,34 @@ export async function GET() {
     clearTimeout(timer);
 
     if (!res.ok) {
-      return NextResponse.json(makeOffline(`AI service returned HTTP ${res.status}`));
+      return NextResponse.json(makeOffline(`Bridge service returned HTTP ${res.status}`));
     }
 
     const data = (await res.json()) as {
+      bridge_online?: boolean;
+      main_esp_online?: boolean;
       camera_online?: boolean;
       model_connected?: boolean;
-      fps?: number;
-      accumulation_level?: string;
-      overall_coverage_pct?: number;
-      primary_zone_coverage_pct?: number | null;
-      secondary_zone_coverage_pct?: number | null;
-      object_count?: number;
-      counts?: Record<string, number>;
-      last_frame_at?: string | null;
-      detail?: string;
+      model_version?: string;
+      collect_mode?: boolean;
+      last_beat?: string | null;
+      detector_detail?: string;
     };
-
-    const cameraOnline = Boolean(data.camera_online);
-    const modelConnected = Boolean(data.model_connected);
-    const levelRaw = (data.accumulation_level || "NORMAL").toUpperCase() as AccumulationLevel;
-    const accumulationLevel = VALID_LEVELS.has(levelRaw) ? levelRaw : "NORMAL";
 
     const payload: AiServiceStatus = {
       serviceReachable: true,
-      cameraOnline,
-      modelConnected,
-      streamUrl: cameraOnline ? `${baseUrl}/stream` : null,
-      fps: typeof data.fps === "number" ? data.fps : 0,
-      accumulationLevel,
-      overallCoveragePct:
-        typeof data.overall_coverage_pct === "number" ? data.overall_coverage_pct : 0,
-      primaryZoneCoveragePct:
-        typeof data.primary_zone_coverage_pct === "number"
-          ? data.primary_zone_coverage_pct
-          : null,
-      secondaryZoneCoveragePct:
-        typeof data.secondary_zone_coverage_pct === "number"
-          ? data.secondary_zone_coverage_pct
-          : null,
-      objectCount: typeof data.object_count === "number" ? data.object_count : 0,
-      counts: data.counts && typeof data.counts === "object" ? data.counts : {},
-      lastFrameAt: data.last_frame_at || null,
-      detail: data.detail || "Connected to AI service",
+      bridgeOnline: Boolean(data.bridge_online ?? true),
+      mainEspOnline: Boolean(data.main_esp_online),
+      cameraOnline: Boolean(data.camera_online),
+      modelConnected: Boolean(data.model_connected),
+      modelVersion: data.model_version || "none",
+      collectMode: Boolean(data.collect_mode),
+      lastBeat: data.last_beat || null,
+      detail: data.detector_detail || "Connected to local bridge service",
     };
 
     return NextResponse.json(payload);
   } catch {
-    return NextResponse.json(makeOffline(`AI service unreachable at ${baseUrl}`));
+    return NextResponse.json(makeOffline(`Bridge service unreachable at ${baseUrl}`));
   }
 }

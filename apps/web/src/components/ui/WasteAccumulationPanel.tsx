@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useMemo } from "react";
 import { useNodeContext } from "@/hooks/useNodeContext";
 import { DemoBadge } from "@/components/ui/DemoBadge";
 import { StatusBadge, type BadgeTone } from "@/components/ui/StatusBadge";
@@ -8,8 +8,7 @@ import { StatusBadge, type BadgeTone } from "@/components/ui/StatusBadge";
 const RISK_TONE: Record<string, BadgeTone> = {
   NORMAL: "normal",
   WASTE_DETECTED: "info",
-  FLOW_DROP: "warning",
-  POTENTIAL_BLOCKAGE: "warning",
+  HIGH_ACCUMULATION: "warning",
   CONFIRMED_OVERLOADING: "critical",
 };
 
@@ -19,169 +18,158 @@ export function WasteAccumulationPanel() {
     recentReadings,
     isStale,
     chamber,
-    flow,
-    aiStatus,
     aiDetections,
+    cycles,
+    modelConnected,
+    bridgeOnline,
     engineState,
     engineOnline,
     engineAgeSeconds,
     settings,
   } = useNodeContext();
 
-  const prevReading =
-    recentReadings.length >= 2
-      ? recentReadings[recentReadings.length - 2]
-      : null;
+  const modelDetections = useMemo(
+    () => aiDetections.filter((d) => d.model_version && d.model_version !== "none"),
+    [aiDetections]
+  );
 
-  const useLMin = settings.flowPulsesPerLitre !== null;
+  const recentLevels = useMemo(
+    () =>
+      modelDetections
+        .slice(0, 6)
+        .reverse()
+        .map((d) => String(d.metadata?.accumulation_level || "—")),
+    [modelDetections]
+  );
 
-  const currentFlowVal =
-    engineState?.current_flow ??
-    (useLMin ? flow.flowLMin : flow.pulsesPerSec);
+  const ultrasonicDelta = useMemo(() => {
+    if (recentReadings.length < 2) return null;
+    const prev = recentReadings[recentReadings.length - 2]?.ultrasonic_cm;
+    const cur = latestReading?.ultrasonic_cm;
+    if (prev === null || prev === undefined || cur === null || cur === undefined) {
+      return null;
+    }
+    return Number((Number(cur) - Number(prev)).toFixed(2));
+  }, [recentReadings, latestReading]);
 
-  const previousFlowVal =
-    engineState?.previous_flow ??
-    (prevReading
-      ? useLMin
-        ? prevReading.flow_l_min
-        : prevReading.pulses_per_sec
-      : null);
+  const latestCycle = cycles[0] || null;
+  const distDisplay =
+    isStale
+      ? "STALE"
+      : latestReading?.ultrasonic_cm !== null && latestReading?.ultrasonic_cm !== undefined
+      ? `${Number(latestReading.ultrasonic_cm).toFixed(1)} cm`
+      : "—";
 
-  const flowUnit = engineState?.flow_unit || (useLMin ? "L/min" : "pulses/sec");
-
-  let changePct = engineState?.flow_change_pct ?? null;
-  if (
-    changePct === null &&
-    currentFlowVal !== null &&
-    previousFlowVal !== null &&
-    previousFlowVal > 0
-  ) {
-    changePct = Number(
-      (((currentFlowVal - previousFlowVal) / previousFlowVal) * 100).toFixed(1)
-    );
-  }
-
-  const latestDet = aiDetections[0] || null;
-  const aiSummary =
-    engineState?.ai_summary ||
-    (aiStatus.cameraOnline && aiStatus.modelConnected
-      ? `${aiStatus.accumulationLevel} (${aiStatus.objectCount} obj, ${aiStatus.overallCoveragePct.toFixed(1)}%)`
-      : latestDet
-      ? `${latestDet.label} (${(latestDet.confidence * 100).toFixed(0)}%)`
-      : !aiStatus.cameraOnline
-      ? "CAMERA OFFLINE"
-      : "AI MODEL NOT CONNECTED");
+  const chamberDisplay = !chamber.calibrated
+    ? "Uncalibrated"
+    : chamber.dropout
+    ? "Dropout"
+    : `${chamber.fillPct}% (${chamber.statusLabel})`;
 
   const blockageRisk = engineState?.blockage_state || "NORMAL";
   const riskTone = RISK_TONE[blockageRisk] || "neutral";
 
-  const recommendedAction = !engineOnline
-    ? "Detection engine offline — start the Python AI / decision engine service to resume automated blockage evaluation."
-    : engineState?.recommended_action ||
-      "Awaiting initial evaluation window from decision engine.";
+  const aiTrendText = !modelConnected
+    ? "Not available until a model is connected"
+    : recentLevels.length > 0
+    ? recentLevels.join(" → ")
+    : "No model captures yet";
 
-  const levelDisplay = !chamber.calibrated
-    ? "Uncalibrated"
-    : chamber.dropout
-    ? "Sensor Dropout"
-    : isStale
-    ? "STALE"
-    : `${chamber.fillPct}% (${chamber.statusLabel})`;
+  const postPushResult = !latestCycle
+    ? "No push cycles recorded"
+    : engineState?.stuck_waste
+    ? `STUCK_WASTE after ${latestCycle.cycle_id} (${latestCycle.outcome}, <= ${settings.rearmDistanceCm} cm)`
+    : `${latestCycle.outcome.toUpperCase()} (${latestCycle.cycle_id})`;
 
-  const formatFlowNum = (val: number | null | undefined) => {
-    if (val === null || val === undefined) return "—";
-    if (val === 0) return "No flow";
-    return `${val.toFixed(2)} ${flowUnit}`;
-  };
+  const recommendedAction = !bridgeOnline
+    ? "Bridge offline — ESP32 runs local ultrasonic fallback; start bridge service and check camera."
+    : !engineOnline
+    ? "Decision engine heartbeat stale — start local bridge service."
+    : engineState?.recommended_action || "Inspect filters during routine schedule.";
 
   return (
-    <section className="rounded border border-navy-700 bg-navy-900 p-3.5">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-navy-700 pb-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-200">
+    <section className="rounded border border-navy-700 bg-navy-900 p-4">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-navy-700 pb-2.5">
+        <div className="flex items-center gap-2">
+          <h3 className="text-xs font-bold uppercase tracking-wider text-slate-200">
             Waste Accumulation Monitoring
-          </h2>
-          <DemoBadge source={engineState?.source ?? latestReading?.source} />
+          </h3>
+          <DemoBadge source={engineState?.source || latestReading?.source} />
         </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {!engineOnline ? (
-            <StatusBadge
-              tone="critical"
-              label={
-                engineAgeSeconds === null
-                  ? "Detection engine offline"
-                  : `Detection engine offline (${engineAgeSeconds}s)`
-              }
-            />
-          ) : (
-            <StatusBadge tone="normal" label="Engine Live" />
-          )}
-          <StatusBadge tone={riskTone} label={blockageRisk} />
+        <div className="flex items-center gap-2">
+          <span className="font-mono text-[10px] text-slate-400">
+            Engine:{" "}
+            {engineOnline
+              ? `Active (${engineAgeSeconds}s ago)`
+              : engineAgeSeconds !== null
+              ? `Offline (${engineAgeSeconds}s ago)`
+              : "Not running"}
+          </span>
+          <StatusBadge
+            tone={modelConnected ? riskTone : blockageRisk === "CONFIRMED_OVERLOADING" ? "critical" : "warning"}
+            label={
+              !modelConnected && blockageRisk === "NORMAL"
+                ? "ULTRASONIC ONLY (NO MODEL)"
+                : blockageRisk
+            }
+          />
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
-        <div className="rounded border border-navy-700 bg-navy-950 p-2.5">
-          <div className="text-[10px] uppercase text-slate-500">Chamber Level</div>
-          <div className="mt-1 font-mono text-sm font-semibold text-slate-100">
-            {levelDisplay}
-          </div>
-        </div>
-
-        <div className="rounded border border-navy-700 bg-navy-950 p-2.5">
-          <div className="text-[10px] uppercase text-slate-500">
-            Current vs Previous Flow
-          </div>
-          <div className="mt-1 font-mono text-sm font-semibold text-slate-100">
-            {isStale ? "STALE" : formatFlowNum(currentFlowVal)}
-          </div>
-          <div className="font-mono text-[11px] text-slate-400">
-            Prev: {formatFlowNum(previousFlowVal)}
-            {engineState?.baseline_flow !== null &&
-            engineState?.baseline_flow !== undefined
-              ? ` · Base: ${engineState.baseline_flow.toFixed(1)}`
-              : ""}
-          </div>
-        </div>
-
-        <div className="rounded border border-navy-700 bg-navy-950 p-2.5">
-          <div className="text-[10px] uppercase text-slate-500">Flow Change %</div>
-          <div
-            className={`mt-1 font-mono text-sm font-semibold ${
-              changePct !== null && changePct <= -40
-                ? "text-amber-300"
-                : "text-slate-100"
-            }`}
-          >
-            {changePct !== null
-              ? `${changePct > 0 ? "+" : ""}${changePct.toFixed(1)}%`
-              : "—"}
-          </div>
-          <div className="text-[11px] text-slate-400">
-            {currentFlowVal === 0 && !engineState?.flow_drop
-              ? "Dry channel (normal)"
-              : "vs active baseline"}
-          </div>
-        </div>
-
-        <div className="rounded border border-navy-700 bg-navy-950 p-2.5">
-          <div className="text-[10px] uppercase text-slate-500">AI Result</div>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <div className="rounded border border-navy-700 bg-navy-950 p-3">
+          <div className="text-[10px] uppercase text-slate-500">Camera Level Trend</div>
           <div className="mt-1 font-mono text-xs font-semibold text-slate-100">
-            {aiSummary}
+            {aiTrendText}
+          </div>
+          <div className="mt-1 text-[11px] text-slate-400">
+            {modelConnected
+              ? engineState?.ai_summary || "Model connected"
+              : "AI MODEL NOT CONNECTED"}
           </div>
         </div>
 
-        <div className="rounded border border-navy-700 bg-navy-950 p-2.5">
-          <div className="text-[10px] uppercase text-slate-500">Blockage Risk</div>
-          <div className="mt-1">
+        <div className="rounded border border-navy-700 bg-navy-950 p-3">
+          <div className="text-[10px] uppercase text-slate-500">Post-Push Result</div>
+          <div className="mt-1 font-mono text-xs font-semibold text-slate-100">
+            {postPushResult}
+          </div>
+          <div className="mt-1 text-[11px] text-slate-400">
+            Rearm threshold: {settings.rearmDistanceCm} cm · Pushes/1h:{" "}
+            {engineState?.pushes_last_hour ?? 0}
+          </div>
+        </div>
+
+        <div className="rounded border border-navy-700 bg-navy-950 p-3">
+          <div className="text-[10px] uppercase text-slate-500">
+            Ultrasonic & Chamber Fill
+          </div>
+          <div className="mt-1 font-mono text-base font-bold text-slate-100">
+            {distDisplay}
+          </div>
+          <div className="mt-0.5 text-[11px] text-slate-400">
+            {ultrasonicDelta !== null
+              ? `Delta: ${ultrasonicDelta >= 0 ? "+" : ""}${ultrasonicDelta} cm · `
+              : ""}
+            Chamber: {chamberDisplay}
+          </div>
+        </div>
+
+        <div className="rounded border border-navy-700 bg-navy-950 p-3">
+          <div className="text-[10px] uppercase text-slate-500">Overloading State</div>
+          <div className="mt-1.5">
             <StatusBadge tone={riskTone} label={blockageRisk} />
           </div>
+          <div className="mt-1.5 text-[11px] text-slate-400">
+            {engineState?.stuck_waste
+              ? "Stuck waste persisting after push"
+              : "Ultrasonic + camera persistence"}
+          </div>
         </div>
       </div>
 
-      <div className="mt-3 rounded border border-navy-700/80 bg-navy-950 px-3 py-2 text-xs text-slate-200">
-        <span className="font-semibold text-cyan-300">Recommended Action:</span>{" "}
+      <div className="mt-3 rounded border border-navy-700 bg-navy-950 px-3 py-2 text-xs text-slate-300">
+        <span className="font-semibold text-cyan-300">Recommended Action: </span>
         {recommendedAction}
       </div>
     </section>

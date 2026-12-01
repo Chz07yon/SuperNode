@@ -1,0 +1,17 @@
+# Copy this file to model.yaml alongside your trained weights (e.g. best.pt)
+# inside services/ai/models/active/ and call POST /reload-model.
+# Leave model.yaml absent to keep the empty slot active (NullDetector).
+path: best.pt
+version: v1.0.0
+class_names:
+  - plastic
+  - leaf
+  - debris
+class_map:
+  plastic: waste
+  leaf: waste
+  debris: waste
+confidence_threshold: 0.40
+imgsz: 320
+min_object_count: 1
+min_coverage_pct: 5.0

@@ -4,15 +4,14 @@ import { getSupabaseServerClient } from "@/lib/supabase/server";
 export const dynamic = "force-dynamic";
 
 const VALID_TABS = new Set([
-  "flow",
   "ultrasonic",
+  "readings_raw",
   "accumulation",
   "ai_detections",
+  "cycles",
   "overloading",
-  "mechanical",
   "alerts",
   "chamber_cleaning",
-  "incident_report",
 ]);
 
 function escapeCsvCell(value: unknown): string {
@@ -34,7 +33,6 @@ function buildCsv(headers: string[], rows: Array<Array<unknown>>): string {
   for (const row of rows) {
     lines.push(row.map(escapeCsvCell).join(","));
   }
-  // UTF-8 BOM + CRLF so Microsoft Excel opens dates and UTF-8 text cleanly
   return `\uFEFF${lines.join("\r\n")}\r\n`;
 }
 
@@ -59,7 +57,7 @@ export async function GET(req: Request) {
   const endMs = Date.parse(end);
   if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs >= endMs) {
     return NextResponse.json(
-      { error: "Valid ISO start and end timestamps are required" },
+      { error: "Valid start and end ISO timestamps are required." },
       { status: 400 }
     );
   }
@@ -68,10 +66,11 @@ export async function GET(req: Request) {
   const endIso = new Date(endMs).toISOString();
   const supabase = getSupabaseServerClient();
 
-  try {
-    let csv = "";
+  let csv = "";
+  let filename = `${nodeId}_${tab}.csv`;
 
-    if (tab === "flow" || tab === "ultrasonic") {
+  try {
+    if (tab === "ultrasonic") {
       const { data, error } = await supabase.rpc("analytics_readings_buckets", {
         p_node_id: nodeId,
         p_start: startIso,
@@ -82,56 +81,68 @@ export async function GET(req: Request) {
       if (error) {
         return NextResponse.json({ error: error.message }, { status: 500 });
       }
-      const rows = (data as Array<Record<string, unknown>>) || [];
-      if (tab === "flow") {
-        csv = buildCsv(
-          [
-            "bucket_ts",
-            "node_id",
-            "source",
-            "sample_count",
-            "flow_l_min_avg",
-            "flow_l_min_min",
-            "flow_l_min_max",
-            "pulses_per_sec_avg",
-            "pulses_per_sec_min",
-            "pulses_per_sec_max",
-          ],
-          rows.map((r) => [
-            r.bucket_ts,
-            nodeId,
-            r.dominant_source,
-            r.sample_count,
-            r.flow_l_min_avg,
-            r.flow_l_min_min,
-            r.flow_l_min_max,
-            r.pulses_per_sec_avg,
-            r.pulses_per_sec_min,
-            r.pulses_per_sec_max,
-          ])
-        );
-      } else {
-        csv = buildCsv(
-          [
-            "bucket_ts",
-            "node_id",
-            "source",
-            "sample_count",
-            "ultrasonic_cm_avg",
-            "ultrasonic_cm_min",
-            "ultrasonic_cm_max",
-          ],
-          rows.map((r) => [
-            r.bucket_ts,
-            nodeId,
-            r.dominant_source,
-            r.sample_count,
-            r.ultrasonic_cm_avg,
-            r.ultrasonic_cm_min,
-            r.ultrasonic_cm_max,
-          ])
-        );
+      const rows = (data || []) as Array<Record<string, unknown>>;
+      csv = buildCsv(
+        [
+          "bucket_ts",
+          "sample_count",
+          "ultrasonic_cm_avg",
+          "ultrasonic_cm_min",
+          "ultrasonic_cm_max",
+          "source",
+        ],
+        rows.map((r) => [
+          r.bucket_ts,
+          r.sample_count,
+          r.ultrasonic_cm_avg,
+          r.ultrasonic_cm_min,
+          r.ultrasonic_cm_max,
+          r.dominant_source,
+        ])
+      );
+    } else if (tab === "readings_raw") {
+      let query = supabase
+        .from("readings")
+        .select(
+          "id,created_at,boot_id,reading_seq,cycle_id,ultrasonic_cm,device_uptime_ms,wifi_rssi,fw,source"
+        )
+        .eq("node_id", nodeId)
+        .gte("created_at", startIso)
+        .lte("created_at", endIso)
+        .order("created_at", { ascending: false })
+        .limit(5000);
+      if (!includeSimulated) query = query.eq("source", "hardware");
+      const { data, error } = await query;
+      if (error) {
+        return NextResponse.json({ error: error.message }, { status: 500 });
       }
+      const rows = (data || []) as Array<Record<string, unknown>>;
+      csv = buildCsv(
+        [
+          "id",
+          "created_at",
+          "boot_id",
+          "reading_seq",
+          "cycle_id",
+          "ultrasonic_cm",
+          "device_uptime_ms",
+          "wifi_rssi",
+          "fw",
+          "source",
+        ],
+        rows.map((r) => [
+          r.id,
+          r.created_at,
+          r.boot_id,
+          r.reading_seq,
+          r.cycle_id,
+          r.ultrasonic_cm,
+          r.device_uptime_ms,
+          r.wifi_rssi,
+          r.fw,
+          r.source,
+        ])
+      );
     } else if (tab === "accumulation") {
       const { data, error } = await supabase.rpc("analytics_ai_buckets", {
         p_node_id: nodeId,
@@ -143,12 +154,10 @@ export async function GET(req: Request) {
       if (error) {
         return NextResponse.json({ error: error.message }, { status: 500 });
       }
-      const rows = (data as Array<Record<string, unknown>>) || [];
+      const rows = (data || []) as Array<Record<string, unknown>>;
       csv = buildCsv(
         [
           "bucket_ts",
-          "node_id",
-          "source",
           "sample_count",
           "coverage_avg_pct",
           "coverage_min_pct",
@@ -156,11 +165,10 @@ export async function GET(req: Request) {
           "object_count_avg",
           "object_count_max",
           "confidence_avg",
+          "source",
         ],
         rows.map((r) => [
           r.bucket_ts,
-          nodeId,
-          r.dominant_source,
           r.sample_count,
           r.coverage_avg,
           r.coverage_min,
@@ -168,12 +176,15 @@ export async function GET(req: Request) {
           r.object_count_avg,
           r.object_count_max,
           r.confidence_avg,
+          r.dominant_source,
         ])
       );
     } else if (tab === "ai_detections") {
       let query = supabase
         .from("ai_detections")
-        .select("*")
+        .select(
+          "id,created_at,cycle_id,frame_version,model_version,verdict,verdict_reason,latency_ms,image_purged_at,label,confidence,metadata,source"
+        )
         .eq("node_id", nodeId)
         .gte("created_at", startIso)
         .lte("created_at", endIso)
@@ -185,249 +196,215 @@ export async function GET(req: Request) {
       if (error) {
         return NextResponse.json({ error: error.message }, { status: 500 });
       }
-      const rows = data || [];
+      const rows = (data || []) as Array<{
+        id: number;
+        created_at: string;
+        cycle_id: string | null;
+        frame_version: number | null;
+        model_version: string;
+        verdict: string | null;
+        verdict_reason: string | null;
+        latency_ms: number | null;
+        image_purged_at: string | null;
+        label: string;
+        confidence: number;
+        metadata: Record<string, unknown> | null;
+        source: string;
+      }>;
       csv = buildCsv(
         [
           "id",
           "created_at",
-          "node_id",
-          "source",
-          "label",
-          "confidence",
-          "coverage_pct",
+          "cycle_id",
+          "frame_version",
+          "model_version",
+          "verdict",
+          "verdict_reason",
+          "latency_ms",
+          "image_purged_at",
           "accumulation_level",
+          "coverage_pct",
           "total_count",
-          "snapshot_path",
+          "top_label",
+          "confidence",
+          "source",
+        ],
+        rows.map((r) => [
+          r.id,
+          r.created_at,
+          r.cycle_id ?? "",
+          r.frame_version ?? "",
+          r.model_version ?? "none",
+          r.verdict ?? "",
+          r.verdict_reason ?? "",
+          r.latency_ms ?? "",
+          r.image_purged_at ?? "",
+          r.metadata?.accumulation_level ?? "",
+          r.metadata?.coverage_pct ?? "",
+          r.metadata?.total_count ?? "",
+          r.label,
+          r.confidence,
+          r.source,
+        ])
+      );
+    } else if (tab === "cycles") {
+      let cycQ = supabase
+        .from("cycles")
+        .select(
+          "id,cycle_id,boot_id,outcome,skip_count,started_at,finished_at,source,created_at"
+        )
+        .eq("node_id", nodeId)
+        .gte("created_at", startIso)
+        .lte("created_at", endIso)
+        .order("created_at", { ascending: false })
+        .limit(5000);
+      if (!includeSimulated) cycQ = cycQ.eq("source", "hardware");
+
+      let aiQ = supabase
+        .from("ai_detections")
+        .select("cycle_id,verdict,verdict_reason,model_version,image_purged_at")
+        .eq("node_id", nodeId)
+        .gte("created_at", startIso)
+        .lte("created_at", endIso);
+      if (!includeSimulated) aiQ = aiQ.eq("source", "hardware");
+
+      const [{ data: cycRows, error: cycErr }, { data: aiRows }] =
+        await Promise.all([cycQ, aiQ]);
+      if (cycErr) {
+        return NextResponse.json({ error: cycErr.message }, { status: 500 });
+      }
+      const aiByCycle = new Map<
+        string,
+        {
+          verdict: string | null;
+          verdict_reason: string | null;
+          model_version: string;
+          image_purged_at: string | null;
+        }
+      >();
+      for (const a of (aiRows || []) as Array<{
+        cycle_id: string | null;
+        verdict: string | null;
+        verdict_reason: string | null;
+        model_version: string;
+        image_purged_at: string | null;
+      }>) {
+        if (a.cycle_id && !aiByCycle.has(a.cycle_id)) {
+          aiByCycle.set(a.cycle_id, a);
+        }
+      }
+
+      const rows = (cycRows || []) as Array<Record<string, unknown>>;
+      csv = buildCsv(
+        [
+          "cycle_id",
+          "boot_id",
+          "outcome",
+          "skip_count",
+          "verdict",
+          "verdict_reason",
+          "model_version",
+          "image_purged_at",
+          "started_at",
+          "finished_at",
+          "source",
         ],
         rows.map((r) => {
-          const meta = (r.metadata || {}) as Record<string, unknown>;
+          const cid = String(r.cycle_id || "");
+          const ai = aiByCycle.get(cid);
           return [
-            r.id,
-            r.created_at,
-            r.node_id,
+            cid,
+            r.boot_id ?? "",
+            r.outcome,
+            r.skip_count,
+            ai?.verdict ?? "",
+            ai?.verdict_reason ?? "",
+            ai?.model_version ?? "",
+            ai?.image_purged_at ?? "",
+            r.started_at ?? "",
+            r.finished_at ?? "",
             r.source,
-            r.label,
-            r.confidence,
-            meta.coverage_pct ?? "",
-            meta.accumulation_level ?? "",
-            meta.total_count ?? "",
-            r.snapshot_path ?? "",
           ];
         })
       );
-    } else if (tab === "overloading" || tab === "incident_report") {
-      let evQuery = supabase
+    } else if (tab === "overloading") {
+      let evQ = supabase
         .from("events")
-        .select("*")
+        .select("id,created_at,event_type,severity,message,payload,source")
         .eq("node_id", nodeId)
-        .in("event_type", ["waste_overloading", "decision_state_changed"])
         .gte("created_at", startIso)
         .lte("created_at", endIso)
+        .in("event_type", ["decision_state_changed"])
         .order("created_at", { ascending: false })
-        .limit(2000);
-      if (!includeSimulated) evQuery = evQuery.eq("source", "hardware");
-
-      let alQuery = supabase
+        .limit(2500);
+      let alQ = supabase
         .from("alerts")
-        .select("*")
+        .select("id,created_at,alert_type,severity,title,message,status,source")
         .eq("node_id", nodeId)
-        .in("alert_type", [
-          "waste_overloading",
-          "confirmed_overloading",
-          "potential_blockage",
-        ])
         .gte("created_at", startIso)
         .lte("created_at", endIso)
+        .in("alert_type", [
+          "high_accumulation",
+          "confirmed_overloading",
+          "stuck_waste",
+          "repeated_pushes_without_clearing",
+          "chamber_full",
+        ])
         .order("created_at", { ascending: false })
-        .limit(1000);
-      if (!includeSimulated) alQuery = alQuery.eq("source", "hardware");
-
-      const [evRes, alRes] = await Promise.all([evQuery, alQuery]);
-      if (evRes.error || alRes.error) {
+        .limit(2500);
+      if (!includeSimulated) {
+        evQ = evQ.eq("source", "hardware");
+        alQ = alQ.eq("source", "hardware");
+      }
+      const [{ data: events, error: evErr }, { data: alerts, error: alErr }] =
+        await Promise.all([evQ, alQ]);
+      if (evErr || alErr) {
         return NextResponse.json(
-          { error: evRes.error?.message || alRes.error?.message },
+          { error: evErr?.message || alErr?.message || "Query failed" },
           { status: 500 }
         );
       }
 
-      const incidents: Array<{
+      const combined: Array<Array<unknown>> = [];
+      for (const ev of (events || []) as Array<{
         created_at: string;
-        source: string;
-        kind: string;
+        event_type: string;
         severity: string;
-        code: string;
         message: string;
-        coverage_pct: unknown;
-        object_count: unknown;
-        snapshot_path: string | null;
-      }> = [];
-
-      for (const ev of evRes.data || []) {
-        const payload = (ev.payload || {}) as Record<string, unknown>;
-        if (
-          ev.event_type === "decision_state_changed" &&
-          payload.blockage_state !== "CONFIRMED_OVERLOADING" &&
-          payload.blockage_state !== "POTENTIAL_BLOCKAGE"
-        ) {
-          continue;
-        }
-        incidents.push({
-          created_at: ev.created_at,
-          source: ev.source,
-          kind: "event",
-          severity: ev.severity,
-          code: ev.event_type,
-          message: ev.message,
-          coverage_pct: payload.coverage_pct ?? "",
-          object_count: payload.total_count ?? "",
-          snapshot_path:
-            typeof payload.snapshot_path === "string"
-              ? payload.snapshot_path
-              : null,
-        });
+        payload: Record<string, unknown>;
+        source: string;
+      }>) {
+        const st = ev.payload?.blockage_state;
+        if (st !== "HIGH_ACCUMULATION" && st !== "CONFIRMED_OVERLOADING") continue;
+        combined.push([
+          ev.created_at,
+          "event",
+          ev.event_type,
+          ev.severity,
+          ev.message,
+          ev.source,
+        ]);
       }
-
-      for (const al of alRes.data || []) {
-        const meta = (al.metadata || {}) as Record<string, unknown>;
-        incidents.push({
-          created_at: al.created_at,
-          source: al.source,
-          kind: `alert (${al.status})`,
-          severity: al.severity,
-          code: al.alert_type,
-          message: `${al.title}: ${al.message}`,
-          coverage_pct: meta.coverage_pct ?? "",
-          object_count: meta.total_count ?? "",
-          snapshot_path:
-            typeof meta.snapshot_path === "string" ? meta.snapshot_path : null,
-        });
-      }
-
-      incidents.sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
-
-      // Generate 7-day signed URLs for snapshot_path entries in incident_report
-      const signedCache = new Map<string, string>();
-      if (tab === "incident_report") {
-        const uniquePaths = Array.from(
-          new Set(
-            incidents
-              .map((i) => i.snapshot_path)
-              .filter((p): p is string => Boolean(p))
-          )
-        );
-        await Promise.all(
-          uniquePaths.map(async (p) => {
-            const { data: signed } = await supabase.storage
-              .from("snapshots")
-              .createSignedUrl(p, 604800);
-            if (signed?.signedUrl) {
-              signedCache.set(p, signed.signedUrl);
-            }
-          })
-        );
-      }
-
-      csv = buildCsv(
-        tab === "incident_report"
-          ? [
-              "created_at",
-              "node_id",
-              "source",
-              "kind",
-              "severity",
-              "code",
-              "summary",
-              "coverage_pct",
-              "object_count",
-              "snapshot_path",
-              "snapshot_signed_url_7d",
-            ]
-          : [
-              "created_at",
-              "node_id",
-              "source",
-              "kind",
-              "severity",
-              "code",
-              "summary",
-              "coverage_pct",
-              "object_count",
-              "snapshot_path",
-            ],
-        incidents.map((inc) =>
-          tab === "incident_report"
-            ? [
-                inc.created_at,
-                nodeId,
-                inc.source,
-                inc.kind,
-                inc.severity,
-                inc.code,
-                inc.message,
-                inc.coverage_pct,
-                inc.object_count,
-                inc.snapshot_path ?? "",
-                inc.snapshot_path ? signedCache.get(inc.snapshot_path) ?? "" : "",
-              ]
-            : [
-                inc.created_at,
-                nodeId,
-                inc.source,
-                inc.kind,
-                inc.severity,
-                inc.code,
-                inc.message,
-                inc.coverage_pct,
-                inc.object_count,
-                inc.snapshot_path ?? "",
-              ]
-        )
-      );
-    } else if (tab === "mechanical") {
-      let query = supabase
-        .from("mechanical_operations")
-        .select("*")
-        .eq("node_id", nodeId)
-        .gte("created_at", startIso)
-        .lte("created_at", endIso)
-        .order("created_at", { ascending: false })
-        .limit(5000);
-      if (!includeSimulated) query = query.eq("source", "hardware");
-
-      const { data, error } = await query;
-      if (error) {
-        return NextResponse.json({ error: error.message }, { status: 500 });
+      for (const al of (alerts || []) as Array<Record<string, unknown>>) {
+        combined.push([
+          al.created_at,
+          "alert",
+          al.alert_type,
+          al.severity,
+          `${al.title}: ${al.message} (${al.status})`,
+          al.source,
+        ]);
       }
       csv = buildCsv(
-        [
-          "id",
-          "created_at",
-          "node_id",
-          "source",
-          "command_id",
-          "action",
-          "servo",
-          "status",
-          "duration_ms",
-          "result",
-        ],
-        (data || []).map((r) => [
-          r.id,
-          r.created_at,
-          r.node_id,
-          r.source,
-          r.command_id,
-          r.action,
-          r.servo,
-          r.status,
-          r.duration_ms,
-          r.result,
-        ])
+        ["timestamp", "record_kind", "code", "severity", "message", "source"],
+        combined
       );
     } else if (tab === "alerts") {
       let query = supabase
         .from("alerts")
-        .select("*")
+        .select(
+          "id,created_at,alert_type,severity,status,title,message,acknowledged_by,acknowledged_at,resolved_by,resolved_at,source"
+        )
         .eq("node_id", nodeId)
         .gte("created_at", startIso)
         .lte("created_at", endIso)
@@ -439,13 +416,11 @@ export async function GET(req: Request) {
       if (error) {
         return NextResponse.json({ error: error.message }, { status: 500 });
       }
+      const rows = (data || []) as Array<Record<string, unknown>>;
       csv = buildCsv(
         [
           "id",
           "created_at",
-          "updated_at",
-          "node_id",
-          "source",
           "alert_type",
           "severity",
           "status",
@@ -455,107 +430,93 @@ export async function GET(req: Request) {
           "acknowledged_at",
           "resolved_by",
           "resolved_at",
+          "source",
         ],
-        (data || []).map((r) => [
+        rows.map((r) => [
           r.id,
           r.created_at,
-          r.updated_at ?? "",
-          r.node_id,
-          r.source,
           r.alert_type,
           r.severity,
           r.status,
           r.title,
           r.message,
-          r.acknowledged_by,
-          r.acknowledged_at,
-          r.resolved_by,
-          r.resolved_at,
+          r.acknowledged_by ?? "",
+          r.acknowledged_at ?? "",
+          r.resolved_by ?? "",
+          r.resolved_at ?? "",
+          r.source,
         ])
       );
     } else if (tab === "chamber_cleaning") {
-      let chQuery = supabase
+      let chQ = supabase
         .from("chamber_history")
-        .select("*")
+        .select("id,created_at,event_type,ultrasonic_cm,fill_pct,notes,source")
         .eq("node_id", nodeId)
         .gte("created_at", startIso)
         .lte("created_at", endIso)
         .order("created_at", { ascending: false })
         .limit(2500);
-      let mrQuery = supabase
+      let mQ = supabase
         .from("maintenance_records")
-        .select("*")
+        .select("id,created_at,action,performed_by,notes,source")
         .eq("node_id", nodeId)
         .gte("created_at", startIso)
         .lte("created_at", endIso)
         .order("created_at", { ascending: false })
         .limit(2500);
       if (!includeSimulated) {
-        chQuery = chQuery.eq("source", "hardware");
-        mrQuery = mrQuery.eq("source", "hardware");
+        chQ = chQ.eq("source", "hardware");
+        mQ = mQ.eq("source", "hardware");
       }
 
-      const [chRes, mrRes] = await Promise.all([chQuery, mrQuery]);
-      if (chRes.error || mrRes.error) {
+      const [{ data: chRows, error: chErr }, { data: mRows, error: mErr }] =
+        await Promise.all([chQ, mQ]);
+      if (chErr || mErr) {
         return NextResponse.json(
-          { error: chRes.error?.message || mrRes.error?.message },
+          { error: chErr?.message || mErr?.message || "Query failed" },
           { status: 500 }
         );
       }
 
-      const combined = [
-        ...(chRes.data || []).map((r) => ({
-          created_at: r.created_at,
-          node_id: r.node_id,
-          source: r.source,
-          record_type: "chamber_history",
-          action: r.event_type,
-          fill_pct: r.fill_pct,
-          ultrasonic_cm: r.ultrasonic_cm,
-          performed_by: "",
-          notes: r.notes,
-        })),
-        ...(mrRes.data || []).map((r) => ({
-          created_at: r.created_at,
-          node_id: r.node_id,
-          source: r.source,
-          record_type: "maintenance_records",
-          action: r.action,
-          fill_pct: "",
-          ultrasonic_cm: "",
-          performed_by: r.performed_by,
-          notes: r.notes,
-        })),
-      ].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
-
+      const combined: Array<Array<unknown>> = [];
+      for (const r of (chRows || []) as Array<Record<string, unknown>>) {
+        combined.push([
+          r.created_at,
+          "chamber_history",
+          r.event_type,
+          r.ultrasonic_cm ?? "",
+          r.fill_pct ?? "",
+          "",
+          r.notes ?? "",
+          r.source,
+        ]);
+      }
+      for (const r of (mRows || []) as Array<Record<string, unknown>>) {
+        combined.push([
+          r.created_at,
+          "maintenance",
+          r.action,
+          "",
+          "",
+          r.performed_by,
+          r.notes ?? "",
+          r.source,
+        ]);
+      }
       csv = buildCsv(
         [
-          "created_at",
-          "node_id",
-          "source",
+          "timestamp",
           "record_type",
-          "event_or_action",
-          "fill_pct",
+          "action",
           "ultrasonic_cm",
+          "fill_pct",
           "performed_by",
           "notes",
+          "source",
         ],
-        combined.map((r) => [
-          r.created_at,
-          r.node_id,
-          r.source,
-          r.record_type,
-          r.action,
-          r.fill_pct,
-          r.ultrasonic_cm,
-          r.performed_by,
-          r.notes,
-        ])
+        combined
       );
     }
-
-    const fileDate = new Date().toISOString().slice(0, 10);
-    const filename = `${nodeId}-${tab}-${fileDate}.csv`;
 
     return new Response(csv, {
       status: 200,
@@ -566,7 +527,7 @@ export async function GET(req: Request) {
       },
     });
   } catch (err) {
-    const message = err instanceof Error ? err.message : "CSV export failed";
+    const message = err instanceof Error ? err.message : "Export failed";
     return NextResponse.json({ error: message }, { status: 500 });
   }
 }

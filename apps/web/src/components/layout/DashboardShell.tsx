@@ -31,7 +31,7 @@ const NAV_ITEMS = [
   { href: "/monitoring", label: "Live Monitoring", icon: Activity },
   { href: "/chamber", label: "Collection Chamber", icon: Box },
   { href: "/camera", label: "Camera & AI", icon: Camera },
-  { href: "/mechanical", label: "Mechanical & Filters", icon: Sliders },
+  { href: "/mechanical", label: "Mechanical & Cycles", icon: Sliders },
   { href: "/alerts", label: "Alerts", icon: AlertTriangle },
   { href: "/history", label: "History & Analytics", icon: History },
   { href: "/settings", label: "Devices & Settings", icon: Settings },
@@ -56,26 +56,15 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
     refetchReadings,
     settings,
     activeAlerts,
-    engineOnline,
+    bridgeOnline,
+    cameraOnline,
+    modelConnected,
   } = useNodeContext();
 
   const unreadCount = activeAlerts.length;
 
-  const connTone = !latestReading
-    ? "neutral"
-    : isOnline
-    ? "normal"
-    : "offline";
-
-  const connLabel = !latestReading
-    ? "Awaiting Node"
-    : isOnline
-    ? "Node Online"
-    : "Node Offline";
-
   return (
     <div className="flex min-h-screen bg-navy-950 text-slate-200">
-      {/* Mobile drawer backdrop */}
       {mobileOpen && (
         <div
           className="fixed inset-0 z-40 bg-black/70 lg:hidden"
@@ -83,7 +72,6 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
         />
       )}
 
-      {/* Fixed collapsible sidebar */}
       <aside
         className={`fixed inset-y-0 left-0 z-50 flex flex-col border-r border-navy-700 bg-navy-900 transition-all duration-150 ${
           collapsed ? "w-16" : "w-60"
@@ -179,13 +167,11 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
         )}
       </aside>
 
-      {/* Main area */}
       <div
         className={`flex min-w-0 flex-1 flex-col transition-all duration-150 ${
           collapsed ? "lg:pl-16" : "lg:pl-60"
         }`}
       >
-        {/* Top Control Bar */}
         <header className="sticky top-0 z-30 flex min-h-14 flex-wrap items-center justify-between gap-2 border-b border-navy-700 bg-navy-900/95 px-3 py-2 backdrop-blur-sm sm:px-5">
           <div className="flex items-center gap-2.5">
             <button
@@ -214,7 +200,6 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {/* Source filter keeps simulated and hardware data strictly separated/labelled */}
             <label className="sr-only" htmlFor="source-filter">
               Telemetry source filter
             </label>
@@ -230,10 +215,21 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
             </select>
 
             <DemoBadge source={latestReading?.source} />
-            {!engineOnline && (
-              <StatusBadge tone="warning" label="Detection engine offline" />
+            <StatusBadge
+              tone={bridgeOnline ? "normal" : "critical"}
+              label={bridgeOnline ? "Bridge Online" : "BRIDGE OFFLINE"}
+            />
+            <StatusBadge
+              tone={!latestReading ? "neutral" : isOnline ? "normal" : "offline"}
+              label={!latestReading ? "ESP32 Awaiting" : isOnline ? "ESP32 Online" : "ESP32 OFFLINE"}
+            />
+            <StatusBadge
+              tone={cameraOnline ? "normal" : "warning"}
+              label={cameraOnline ? "Camera Ready" : "CAMERA OFFLINE"}
+            />
+            {!modelConnected && (
+              <StatusBadge tone="warning" label="AI MODEL NOT CONNECTED" />
             )}
-            <StatusBadge tone={connTone} label={connLabel} />
             <StaleIndicator
               ageSeconds={ageSeconds}
               staleTimeoutS={settings.staleTimeoutS}
@@ -241,7 +237,6 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
               hasReading={Boolean(latestReading)}
             />
 
-            {/* Notification Bell */}
             <div className="relative">
               <button
                 type="button"
@@ -310,7 +305,6 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
               )}
             </div>
 
-            {/* Settings quick button */}
             <Link
               href="/settings"
               aria-label="Devices & Settings"

@@ -6,7 +6,7 @@ import json
 import os
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -16,7 +16,7 @@ from dotenv import load_dotenv
 try:
     from .decision_engine import (
         AiSnapshot,
-        CommandSnapshot,
+        CycleSnapshot,
         EngineEvaluation,
         EngineMemory,
         ReadingSample,
@@ -26,7 +26,7 @@ try:
 except ImportError:
     from decision_engine import (
         AiSnapshot,
-        CommandSnapshot,
+        CycleSnapshot,
         EngineEvaluation,
         EngineMemory,
         ReadingSample,
@@ -101,7 +101,7 @@ class DecisionEngineRunner:
         config = parse_engine_config(settings_map)
 
         raw_readings = self._get(
-            "readings_with_flow",
+            "readings",
             {
                 "node_id": f"eq.{self.node_id}",
                 "order": "created_at.desc",
@@ -117,11 +117,23 @@ class DecisionEngineRunner:
                 ReadingSample(
                     id=int(r["id"]),
                     created_at=dt,
-                    ultrasonic_cm=float(r["ultrasonic_cm"]) if r.get("ultrasonic_cm") is not None else None,
-                    flow_pulses=int(r["flow_pulses"]) if r.get("flow_pulses") is not None else None,
-                    flow_interval_ms=int(r["flow_interval_ms"]) if r.get("flow_interval_ms") is not None else None,
-                    pulses_per_sec=float(r["pulses_per_sec"]) if r.get("pulses_per_sec") is not None else None,
-                    flow_l_min=float(r["flow_l_min"]) if r.get("flow_l_min") is not None else None,
+                    ultrasonic_cm=(
+                        float(r["ultrasonic_cm"])
+                        if r.get("ultrasonic_cm") is not None
+                        else None
+                    ),
+                    reading_seq=(
+                        int(r["reading_seq"])
+                        if r.get("reading_seq") is not None
+                        else None
+                    ),
+                    boot_id=r.get("boot_id"),
+                    cycle_id=r.get("cycle_id"),
+                    device_uptime_ms=(
+                        int(r["device_uptime_ms"])
+                        if r.get("device_uptime_ms") is not None
+                        else None
+                    ),
                     source="simulated" if r.get("source") == "simulated" else "hardware",
                 )
             )
@@ -131,59 +143,81 @@ class DecisionEngineRunner:
             {
                 "node_id": f"eq.{self.node_id}",
                 "order": "created_at.desc",
-                "limit": "1",
+                "limit": "10",
             },
         )
-        live_ai_status = self.ai_status_provider() if self.ai_status_provider else None
-        ai_snap: AiSnapshot | None = None
-        if raw_ai:
-            row = raw_ai[0]
+        live_status = self.ai_status_provider() if self.ai_status_provider else None
+        model_connected = bool(live_status.get("model_connected")) if live_status else False
+        camera_online = live_status.get("camera_online") if live_status else None
+        bridge_online = bool(live_status.get("bridge_online", True)) if live_status else True
+        purge_failures = (
+            list(live_status.get("purge_failures") or []) if live_status else []
+        )
+
+        ai_captures: list[AiSnapshot] = []
+        for row in raw_ai:
             meta = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
-            ai_snap = AiSnapshot(
-                created_at=_parse_iso(row.get("created_at")),
-                accumulation_level=str(meta.get("accumulation_level") or "NORMAL"),
-                overall_coverage_pct=float(meta["coverage_pct"]) if meta.get("coverage_pct") is not None else None,
-                top_label=row.get("label"),
-                top_confidence=float(row["confidence"]) if row.get("confidence") is not None else None,
-                object_count=int(meta.get("total_count") or 0),
-                camera_online=live_ai_status.get("camera_online") if live_ai_status else None,
-                model_connected=live_ai_status.get("model_connected") if live_ai_status else None,
-                source="simulated" if row.get("source") == "simulated" else "hardware",
-            )
-        elif live_ai_status is not None:
-            ai_snap = AiSnapshot(
-                created_at=now if live_ai_status.get("model_connected") else None,
-                accumulation_level=str(live_ai_status.get("accumulation_level") or "NORMAL"),
-                overall_coverage_pct=live_ai_status.get("overall_coverage_pct"),
-                top_label=None,
-                top_confidence=None,
-                object_count=int(live_ai_status.get("object_count") or 0),
-                camera_online=live_ai_status.get("camera_online"),
-                model_connected=live_ai_status.get("model_connected"),
-                source="hardware",
+            mv = str(row.get("model_version") or "none")
+            row_model_connected = mv != "none"
+            ai_captures.append(
+                AiSnapshot(
+                    created_at=_parse_iso(row.get("created_at")),
+                    accumulation_level=meta.get("accumulation_level"),
+                    overall_coverage_pct=(
+                        float(meta["coverage_pct"])
+                        if meta.get("coverage_pct") is not None
+                        else None
+                    ),
+                    top_label=row.get("label"),
+                    top_confidence=(
+                        float(row["confidence"])
+                        if row.get("confidence") is not None
+                        else None
+                    ),
+                    object_count=int(meta.get("total_count") or 0),
+                    model_version=mv,
+                    verdict=row.get("verdict"),
+                    verdict_reason=row.get("verdict_reason"),
+                    cycle_id=row.get("cycle_id"),
+                    camera_online=camera_online,
+                    model_connected=row_model_connected,
+                    source="simulated" if row.get("source") == "simulated" else "hardware",
+                )
             )
 
-        raw_cmds = self._get(
-            "commands",
+        one_hour_ago_iso = (now - timedelta(hours=1)).isoformat()
+        raw_cycles = self._get(
+            "cycles",
             {
                 "node_id": f"eq.{self.node_id}",
-                "order": "created_at.desc",
-                "limit": "5",
+                "finished_at": f"gte.{one_hour_ago_iso}",
+                "order": "finished_at.desc",
+                "limit": "50",
             },
         )
-        commands: list[CommandSnapshot] = []
-        for c in raw_cmds:
-            dt = _parse_iso(c.get("created_at"))
-            if dt is None:
+        if not raw_cycles:
+            raw_cycles = self._get(
+                "cycles",
+                {
+                    "node_id": f"eq.{self.node_id}",
+                    "order": "created_at.desc",
+                    "limit": "10",
+                },
+            )
+        cycles: list[CycleSnapshot] = []
+        for c in raw_cycles:
+            fin = _parse_iso(c.get("finished_at")) or _parse_iso(c.get("created_at"))
+            if fin is None:
                 continue
-            commands.append(
-                CommandSnapshot(
-                    id=str(c["id"]),
-                    action=str(c["action"]),
-                    servo=str(c["servo"]),
-                    status=str(c["status"]),
-                    result=c.get("result"),
-                    created_at=dt,
+            outcome = str(c.get("outcome") or "push")
+            if outcome not in ("push", "skip", "fallback", "forced_after_skips"):
+                outcome = "push"
+            cycles.append(
+                CycleSnapshot(
+                    cycle_id=str(c["cycle_id"]),
+                    outcome=outcome,  # type: ignore[arg-type]
+                    skip_count=int(c.get("skip_count") or 0),
+                    finished_at=fin,
                     source="simulated" if c.get("source") == "simulated" else "hardware",
                 )
             )
@@ -202,87 +236,21 @@ class DecisionEngineRunner:
         evaluation = evaluate_node(
             now=now,
             readings_desc=readings,
-            ai_state=ai_snap,
-            recent_commands_desc=commands,
-            last_filter_maintenance_at=last_filter_at,
+            ai_captures_desc=ai_captures,
+            cycles_desc=cycles,
             config=config,
             memory=self._memory,
+            camera_online=camera_online,
+            model_connected=model_connected,
+            bridge_online=bridge_online,
+            purge_failures_recent=purge_failures,
+            last_filter_maintenance_at=last_filter_at,
         )
 
         self._sync_alerts(evaluation, last_filter_at, now)
-        self._expire_stale_commands(settings_map, now)
         self._emit_state_transition(evaluation)
         self._publish_engine_state(evaluation, now)
         return evaluation
-
-    def _expire_stale_commands(
-        self, settings_map: dict[str, str | None], now: datetime
-    ) -> None:
-        raw_exp = settings_map.get("command_expiry_s")
-        expiry_s = 30.0
-        if raw_exp and raw_exp.strip():
-            try:
-                val = float(raw_exp.strip())
-                if val >= 5:
-                    expiry_s = val
-            except ValueError:
-                pass
-
-        pending = self._get(
-            "commands",
-            {
-                "node_id": f"eq.{self.node_id}",
-                "status": "eq.pending",
-                "order": "created_at.asc",
-            },
-        )
-        for cmd in pending:
-            created = _parse_iso(cmd.get("created_at"))
-            if created is None:
-                continue
-            age_s = (now - created).total_seconds()
-            if age_s < expiry_s:
-                continue
-
-            result_msg = f"Expired after {int(age_s)}s without device pickup (timeout {int(expiry_s)}s)"
-            patch_resp = self._client.patch(
-                f"{self.url}/rest/v1/commands",
-                params={"id": f"eq.{cmd['id']}", "status": "eq.pending"},
-                json={
-                    "status": "expired",
-                    "result": result_msg,
-                    "completed_at": now.isoformat(),
-                },
-                headers=self._headers(),
-            )
-            if patch_resp.status_code < 300:
-                source = "simulated" if cmd.get("source") == "simulated" else "hardware"
-                self._client.post(
-                    f"{self.url}/rest/v1/mechanical_operations",
-                    json={
-                        "node_id": self.node_id,
-                        "command_id": cmd["id"],
-                        "action": cmd["action"],
-                        "servo": cmd["servo"],
-                        "status": "expired",
-                        "duration_ms": None,
-                        "result": result_msg,
-                        "source": source,
-                    },
-                    headers=self._headers(),
-                )
-                self._client.post(
-                    f"{self.url}/rest/v1/events",
-                    json={
-                        "node_id": self.node_id,
-                        "event_type": "command_expired",
-                        "severity": "warning",
-                        "message": f"Command {cmd['action']} ({cmd['servo']}) expired: {result_msg}",
-                        "payload": {"command_id": cmd["id"], "age_s": round(age_s, 1)},
-                        "source": source,
-                    },
-                    headers=self._headers(),
-                )
 
     def _sync_alerts(
         self,
@@ -303,7 +271,6 @@ class DecisionEngineRunner:
         for a in open_alerts:
             by_type.setdefault(str(a["alert_type"]), []).append(a)
 
-        # Upsert / deduplicate desired active alerts
         desired_types = set()
         for desired in evaluation.active_alerts:
             desired_types.add(desired.alert_type)
@@ -329,7 +296,6 @@ class DecisionEngineRunner:
                         },
                         headers=self._headers(),
                     )
-                # Close accidental duplicate open rows if any
                 for dup in existing_list[1:]:
                     self._client.patch(
                         f"{self.url}/rest/v1/alerts",
@@ -369,7 +335,6 @@ class DecisionEngineRunner:
                     headers=self._headers(),
                 )
 
-        # Auto-resolve cleared alert types
         resolve_candidates = set(evaluation.resolved_alert_types) - desired_types
         if "filter_inspection_required" in by_type and last_filter_at is not None:
             open_created = _parse_iso(by_type["filter_inspection_required"][0].get("created_at"))
@@ -408,7 +373,7 @@ class DecisionEngineRunner:
             "critical"
             if evaluation.blockage_state == "CONFIRMED_OVERLOADING"
             else "warning"
-            if evaluation.blockage_state in ("POTENTIAL_BLOCKAGE", "FLOW_DROP")
+            if evaluation.blockage_state == "HIGH_ACCUMULATION"
             else "info"
         )
         self._client.post(
@@ -417,11 +382,12 @@ class DecisionEngineRunner:
                 "node_id": self.node_id,
                 "event_type": "decision_state_changed",
                 "severity": sev,
-                "message": f"Blockage state: {evaluation.previous_state} -> {evaluation.blockage_state}. {evaluation.recommended_action}",
+                "message": f"System state: {evaluation.previous_state} -> {evaluation.blockage_state}. {evaluation.recommended_action}",
                 "payload": {
                     "previous_state": evaluation.previous_state,
                     "blockage_state": evaluation.blockage_state,
-                    "flow_change_pct": evaluation.flow_change_pct,
+                    "stuck_waste": evaluation.stuck_waste,
+                    "pushes_last_hour": evaluation.pushes_last_hour,
                     "ai_summary": evaluation.ai_summary,
                 },
                 "source": evaluation.source,
@@ -435,17 +401,14 @@ class DecisionEngineRunner:
                 "last_beat": now.isoformat(),
                 "blockage_state": evaluation.blockage_state,
                 "waste_detected": evaluation.waste_detected,
-                "flow_drop": evaluation.flow_drop,
-                "potential_blockage": evaluation.potential_blockage,
+                "high_accumulation": evaluation.high_accumulation,
+                "stuck_waste": evaluation.stuck_waste,
                 "confirmed_overloading": evaluation.confirmed_overloading,
                 "telemetry_stale": evaluation.telemetry_stale,
                 "ai_stale": evaluation.ai_stale,
-                "current_flow": evaluation.current_flow,
-                "previous_flow": evaluation.previous_flow,
-                "baseline_flow": evaluation.baseline_flow,
-                "flow_change_pct": evaluation.flow_change_pct,
-                "flow_unit": evaluation.flow_unit,
+                "model_connected": evaluation.model_connected,
                 "chamber_fill_pct": evaluation.chamber_fill_pct,
+                "pushes_last_hour": evaluation.pushes_last_hour,
                 "ai_summary": evaluation.ai_summary,
                 "recommended_action": evaluation.recommended_action,
                 "source": evaluation.source,
@@ -491,7 +454,7 @@ class DecisionEngineRunner:
             self._stop_event.wait(self.interval_s)
 
 
-def main() -> int:
+def main() -> None:
     service_dir = Path(__file__).resolve().parent
     root_dir = service_dir.parent.parent
     load_dotenv(service_dir / ".env")
@@ -504,25 +467,24 @@ def main() -> int:
         interval_s=float(os.getenv("DECISION_INTERVAL_S", "5.0")),
     )
     if not runner.configured:
-        print("[ENGINE] Missing SUPABASE_URL or SUPABASE_SECRET_KEY")
-        return 1
+        print("[ENGINE] Missing SUPABASE_URL or SUPABASE_SECRET_KEY. Exiting.")
+        return
 
-    print(f"[ENGINE] Standalone decision engine loop started for node={runner.node_id} (every {runner.interval_s}s)")
+    print(f"[ENGINE] Running decision loop for node={runner.node_id} every {runner.interval_s}s...")
     try:
         while True:
             ev = runner.step()
-            if ev:
+            if ev is not None:
                 print(
-                    f"[ENGINE] state={ev.blockage_state} flow_drop={ev.flow_drop} "
-                    f"waste={ev.waste_detected} alerts={len(ev.active_alerts)} source={ev.source}"
+                    f"[ENGINE] state={ev.blockage_state} stuck_waste={ev.stuck_waste} "
+                    f"model={ev.model_connected} alerts={[a.alert_type for a in ev.active_alerts]}"
                 )
             time.sleep(runner.interval_s)
     except KeyboardInterrupt:
-        print("\n[ENGINE] Stopped.")
+        print("[ENGINE] Stopped.")
     finally:
         runner.stop()
-    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

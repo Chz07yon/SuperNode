@@ -1,15 +1,15 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import type { ReadingWithFlowRow, SourceFilter } from "@/lib/types";
+import type { ReadingRow, SourceFilter } from "@/lib/types";
 import {
   useRealtimeTable,
   type RealtimeConnectionState,
 } from "./useRealtimeTable";
 
 export interface UseLatestReadingResult {
-  latest: ReadingWithFlowRow | null;
-  recentReadings: ReadingWithFlowRow[];
+  latest: ReadingRow | null;
+  recentReadings: ReadingRow[];
   ageSeconds: number | null;
   isStale: boolean;
   isOnline: boolean;
@@ -31,7 +31,7 @@ export function useLatestReading(
     error,
     connectionState,
     refetch,
-  } = useRealtimeTable<ReadingWithFlowRow>("readings_with_flow", {
+  } = useRealtimeTable<ReadingRow>("readings", {
     nodeId,
     sourceFilter,
     orderBy: "created_at",
@@ -65,7 +65,6 @@ export function useLatestReading(
 
   const isOnline = Boolean(latest) && !isStale;
 
-  // Return chronological order for charts as well
   const recentReadings = useMemo(() => [...data].reverse(), [data]);
 
   return {

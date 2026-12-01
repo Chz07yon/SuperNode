@@ -7,19 +7,23 @@ export type CommandStatus = "pending" | "sent" | "done" | "failed" | "expired";
 export type AlertStatus = "active" | "acknowledged" | "resolved";
 export type AlertSeverity = "info" | "warning" | "critical";
 export type EventSeverity = "info" | "warning" | "critical";
+export type CycleOutcome = "push" | "skip" | "fallback" | "forced_after_skips";
+export type AiVerdict = "PUSH" | "SKIP";
+
 export type BlockageState =
   | "NORMAL"
   | "WASTE_DETECTED"
-  | "FLOW_DROP"
-  | "POTENTIAL_BLOCKAGE"
+  | "HIGH_ACCUMULATION"
   | "CONFIRMED_OVERLOADING";
 
 export interface ReadingRow {
   id: number;
   node_id: string;
   ultrasonic_cm: number | null;
-  flow_pulses: number | null;
-  flow_interval_ms: number | null;
+  reading_seq: number | null;
+  boot_id: string | null;
+  cycle_id: string | null;
+  device_uptime_ms: number | null;
   uptime_s: number;
   wifi_rssi: number | null;
   fw: string | null;
@@ -27,9 +31,18 @@ export interface ReadingRow {
   created_at: string;
 }
 
-export interface ReadingWithFlowRow extends ReadingRow {
-  pulses_per_sec: number | null;
-  flow_l_min: number | null;
+export interface CycleRow {
+  id: number;
+  node_id: string;
+  cycle_id: string;
+  boot_id: string | null;
+  outcome: CycleOutcome;
+  skip_count: number;
+  started_at: string | null;
+  finished_at: string | null;
+  source: DataSource;
+  created_at: string;
+  updated_at?: string;
 }
 
 export interface CommandRow {
@@ -49,11 +62,17 @@ export interface CommandRow {
 export interface AiDetectionRow {
   id: number;
   node_id: string;
+  cycle_id: string | null;
+  frame_version: number | null;
+  image_purged_at: string | null;
+  model_version: string;
+  verdict: AiVerdict | null;
+  verdict_reason: string | null;
+  latency_ms: number | null;
   label: string;
   confidence: number;
   bbox: unknown;
   blockage_score: number | null;
-  snapshot_path: string | null;
   metadata: Record<string, unknown>;
   source: DataSource;
   created_at: string;
@@ -92,20 +111,33 @@ export interface DecisionEngineState {
   last_beat: string;
   blockage_state: BlockageState;
   waste_detected: boolean;
-  flow_drop: boolean;
-  potential_blockage: boolean;
+  high_accumulation: boolean;
+  stuck_waste: boolean;
   confirmed_overloading: boolean;
   telemetry_stale: boolean;
   ai_stale: boolean;
-  current_flow: number | null;
-  previous_flow: number | null;
-  baseline_flow: number | null;
-  flow_change_pct: number | null;
-  flow_unit: string;
+  model_connected: boolean;
   chamber_fill_pct: number | null;
+  pushes_last_hour: number;
   ai_summary: string;
   recommended_action: string;
   source: DataSource;
+}
+
+export interface BridgeHeartbeat {
+  node_id: string;
+  bridge_online: boolean;
+  last_beat: string;
+  main_esp_online: boolean;
+  main_esp_last_ok_at?: string | null;
+  main_esp_error?: string | null;
+  camera_online: boolean;
+  camera_last_ok_at?: string | null;
+  camera_error?: string | null;
+  model_connected: boolean;
+  model_version: string;
+  collect_mode?: boolean;
+  last_cycle?: Record<string, unknown> | null;
 }
 
 export interface SettingRow {
@@ -154,14 +186,22 @@ export interface MaintenanceRecordRow {
 }
 
 export interface ParsedSettings {
-  flowPulsesPerLitre: number | null;
   chamberEmptyCm: number | null;
   chamberFullCm: number | null;
   chamberNearlyFullPct: number | null;
+  rearmDistanceCm: number;
+  detectDistanceCm: number;
   staleTimeoutS: number;
-  blockageFlowDropPct: number | null;
-  blockageMinAiConfidence: number | null;
-  blockagePersistenceWindowS: number | null;
+  janitorTtlSeconds: number;
+  retentionDays: number | null;
+  collectMode: string;
+  highAccumulationConsecutiveCaptures: number | null;
+  stuckWasteConsecutiveReadings: number | null;
+  pushCyclesPerHourLimit: number | null;
+  clearHysteresisCaptures: number | null;
+  minObjectCount: number | null;
+  minCoveragePct: number | null;
+  minConfidence: number | null;
   servoDebrisPusher: ServoModel | null;
   servoBypassGate: ServoModel | null;
 }
@@ -177,16 +217,12 @@ export interface NormalizedRoi {
 
 export interface AiServiceStatus {
   serviceReachable: boolean;
+  bridgeOnline: boolean;
+  mainEspOnline: boolean;
   cameraOnline: boolean;
   modelConnected: boolean;
-  streamUrl: string | null;
-  fps: number;
-  accumulationLevel: AccumulationLevel;
-  overallCoveragePct: number;
-  primaryZoneCoveragePct: number | null;
-  secondaryZoneCoveragePct: number | null;
-  objectCount: number;
-  counts: Record<string, number>;
-  lastFrameAt: string | null;
+  modelVersion: string;
+  collectMode: boolean;
+  lastBeat: string | null;
   detail: string;
 }

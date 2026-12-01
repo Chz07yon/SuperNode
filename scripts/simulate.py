@@ -1,24 +1,17 @@
-"""Tech Nova Smart Drainage - Hardware-Contract Simulator.
+"""Tech Nova Smart Drainage - Hardware-Contract & Bridge Simulator (No Flow Sensor).
 
-Calls the exact same Supabase SECURITY DEFINER RPC functions that the ESP32 calls:
-  - device_ingest_reading (always tagged p_source = 'simulated')
-  - device_next_command
-  - device_ack_command
-
-Optionally (when SUPABASE_SECRET_KEY is configured and --with-ai or blockage/escalation
-scenarios run), also inserts simulated rows into `ai_detections` (source='simulated')
-so Phase 5 decision-engine states can be exercised end-to-end without a webcam.
+Writes `source = 'simulated'` rows into Supabase so every dashboard view, alert, and
+decision-engine state can be tested end-to-end without hardware.
 
 Scenarios:
-  - normal              Steady waste level and healthy pulse counts
-  - dry_drain           Zero flow pulses (verifies dry drain does NOT alert)
-  - rising_waste        Ultrasonic distance steadily drops (chamber filling up)
-  - waste_detected      Healthy flow + HIGH waste on simulated AI
-  - flow_drop_blockage  Sharp flow pulse drop + HIGH/OVERLOADING simulated AI
-  - escalation_cycle    Full end-to-end: normal -> waste -> blockage -> confirmed -> recovery
-  - sensor_dropout      Intermittent NULL ultrasonic / flow readings
-  - device_offline      Emits a few readings then goes silent to trigger STALE/OFFLINE
-  - commands            Command-consumer only mode (polls & acks pending commands)
+  - normal                       Steady ultrasonic distance above re-arm threshold (7 cm)
+  - rising_waste                 Ultrasonic drops toward 5 cm trigger and chamber fills
+  - waste_persisting_after_push  Push cycle runs, ultrasonic stays <= 7 cm (STUCK_WASTE)
+  - chamber_filling_to_full      Ultrasonic steadily drops to chamber_full_cm
+  - camera_offline               Simulates camera offline in bridge_heartbeat
+  - device_offline               Emits readings then stops to trigger ESP32 OFFLINE
+  - bridge_offline               Marks bridge_heartbeat stale/offline in settings
+  - esp32_reboot                 Simulates boot_id change where reading_seq restarts at 1
 """
 
 from __future__ import annotations
@@ -26,37 +19,33 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import random
+import secrets
 import sys
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-
 SCENARIO_ALIASES = {
     "normal": "normal",
-    "dry_drain": "dry_drain",
-    "dry-drain": "dry_drain",
     "rising_waste": "rising_waste",
     "rising-waste": "rising_waste",
-    "waste_detected": "waste_detected",
-    "waste-detected": "waste_detected",
-    "flow_drop_blockage": "flow_drop_blockage",
-    "flow-drop-blockage": "flow_drop_blockage",
-    "flow_drop": "flow_drop_blockage",
-    "flow-drop": "flow_drop_blockage",
-    "blockage": "flow_drop_blockage",
-    "escalation_cycle": "escalation_cycle",
-    "escalation-cycle": "escalation_cycle",
-    "sensor_dropout": "sensor_dropout",
-    "sensor-dropout": "sensor_dropout",
+    "waste_persisting_after_push": "waste_persisting_after_push",
+    "waste-persisting-after-push": "waste_persisting_after_push",
+    "stuck_waste": "waste_persisting_after_push",
+    "chamber_filling_to_full": "chamber_filling_to_full",
+    "chamber-filling-to-full": "chamber_filling_to_full",
+    "chamber_full": "chamber_filling_to_full",
+    "camera_offline": "camera_offline",
+    "camera-offline": "camera_offline",
     "device_offline": "device_offline",
     "device-offline": "device_offline",
-    "commands": "commands",
-    "commands-only": "commands",
-    "commands_only": "commands",
+    "bridge_offline": "bridge_offline",
+    "bridge-offline": "bridge_offline",
+    "esp32_reboot": "esp32_reboot",
+    "esp32-reboot": "esp32_reboot",
 }
 
 
@@ -68,350 +57,312 @@ def load_dotenv(env_path: Path) -> None:
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, val = line.split("=", 1)
-        key = key.strip()
-        val = val.strip().strip('"').strip("'")
-        os.environ.setdefault(key, val)
+        os.environ.setdefault(key.strip(), val.strip().strip('"').strip("'"))
 
 
-def call_rpc(
+def rest_post(
     supabase_url: str,
-    publishable_key: str,
-    fn_name: str,
-    payload: dict[str, Any],
+    secret_key: str,
+    path: str,
+    payload: Any,
+    *,
+    params: str = "",
+    prefer: str | None = None,
 ) -> Any:
-    endpoint = f"{supabase_url}/rest/v1/rpc/{fn_name}"
-    body = json.dumps(payload).encode("utf-8")
+    url = f"{supabase_url.rstrip('/')}/rest/v1/{path}"
+    if params:
+        url = f"{url}?{params}"
+    headers = {
+        "apikey": secret_key,
+        "Authorization": f"Bearer {secret_key}",
+        "Content-Type": "application/json",
+    }
+    if prefer:
+        headers["Prefer"] = prefer
     req = urllib.request.Request(
-        endpoint,
-        data=body,
+        url,
+        data=json.dumps(payload).encode("utf-8"),
         method="POST",
-        headers={
-            "apikey": publishable_key,
-            "Authorization": f"Bearer {publishable_key}",
-            "Content-Type": "application/json",
-        },
+        headers=headers,
     )
     with urllib.request.urlopen(req, timeout=15) as resp:
         raw = resp.read().decode("utf-8").strip()
         return json.loads(raw) if raw else None
 
 
-def post_simulated_ai(
+def upsert_heartbeat(
     supabase_url: str,
     secret_key: str,
     node_id: str,
-    level: str,
-    count: int,
-    coverage_pct: float,
-    label: str = "plastic_bag",
+    *,
+    bridge_online: bool = True,
+    main_esp_online: bool = True,
+    camera_online: bool = True,
+    model_connected: bool = False,
+    last_beat: datetime | None = None,
 ) -> None:
-    if not secret_key:
-        return
-    endpoint = f"{supabase_url}/rest/v1/ai_detections"
-    conf = 0.87 if count > 0 else 0.0
-    boxes = (
-        [{"category": label, "confidence": conf, "x1": 100, "y1": 100, "x2": 220, "y2": 200}]
-        if count > 0
-        else []
-    )
-    payload = json.dumps(
-        {
-            "node_id": node_id,
-            "label": label if count > 0 else "no_waste",
-            "confidence": conf,
-            "bbox": boxes,
-            "blockage_score": round(min(1.0, coverage_pct / 100.0), 4),
-            "metadata": {
-                "counts": {label: count} if count > 0 else {},
-                "total_count": count,
-                "coverage_pct": coverage_pct,
-                "accumulation_level": level,
-            },
-            "source": "simulated",
-        }
-    ).encode("utf-8")
-    req = urllib.request.Request(
-        endpoint,
-        data=payload,
-        method="POST",
-        headers={
-            "apikey": secret_key,
-            "Authorization": f"Bearer {secret_key}",
-            "Content-Type": "application/json",
-        },
-    )
-    with urllib.request.urlopen(req, timeout=10):
-        pass
-
-
-def build_tick_data(
-    scenario: str,
-    tick: int,
-    interval_ms: int,
-    uptime_s: int,
-    fw: str,
-    node_id: str,
-    token: str,
-) -> tuple[dict[str, Any] | None, tuple[str, int, float] | None]:
-    """Returns (reading_payload, optional (ai_level, obj_count, cov_pct))."""
-    base: dict[str, Any] = {
-        "p_node_id": node_id,
-        "p_device_token": token,
-        "p_uptime_s": uptime_s,
-        "p_wifi_rssi": random.randint(-64, -52),
-        "p_fw": fw,
-        "p_source": "simulated",
+    beat_iso = (last_beat or datetime.now(timezone.utc)).isoformat()
+    payload = {
+        "node_id": node_id,
+        "bridge_online": bridge_online,
+        "last_beat": beat_iso,
+        "main_esp_online": main_esp_online,
+        "camera_online": camera_online,
+        "model_connected": model_connected,
+        "model_version": "none" if not model_connected else "sim-v1",
+        "collect_mode": False,
+        "source": "simulated",
     }
-
-    if scenario == "normal":
-        base["p_ultrasonic_cm"] = round(random.uniform(28.5, 31.0), 2)
-        base["p_flow_pulses"] = random.randint(42, 54)
-        base["p_flow_interval_ms"] = interval_ms
-        return base, ("NORMAL", 0, 0.0)
-
-    if scenario == "dry_drain":
-        base["p_ultrasonic_cm"] = round(random.uniform(29.0, 30.5), 2)
-        base["p_flow_pulses"] = 0
-        base["p_flow_interval_ms"] = interval_ms
-        return base, ("NORMAL", 0, 0.0)
-
-    if scenario == "rising_waste":
-        distance = max(4.5, 31.0 - (tick * 1.5) + random.uniform(-0.3, 0.3))
-        base["p_ultrasonic_cm"] = round(distance, 2)
-        base["p_flow_pulses"] = random.randint(38, 48)
-        base["p_flow_interval_ms"] = interval_ms
-        return base, ("MODERATE", 2, 14.0)
-
-    if scenario == "waste_detected":
-        base["p_ultrasonic_cm"] = round(random.uniform(22.0, 24.0), 2)
-        base["p_flow_pulses"] = random.randint(40, 48)
-        base["p_flow_interval_ms"] = interval_ms
-        return base, ("HIGH", 5, 29.0)
-
-    if scenario == "flow_drop_blockage":
-        if tick < 3:
-            pulses = random.randint(42, 50)
-            distance = random.uniform(24.0, 26.0)
-            ai_state = ("NORMAL", 0, 0.0) if tick < 2 else ("HIGH", 4, 26.0)
-        else:
-            pulses = random.randint(1, 4)
-            distance = max(8.0, 22.0 - (tick - 3) * 0.9 + random.uniform(-0.2, 0.2))
-            ai_state = ("OVERLOADING", 9, 48.0) if tick >= 5 else ("HIGH", 6, 33.0)
-        base["p_ultrasonic_cm"] = round(distance, 2)
-        base["p_flow_pulses"] = pulses
-        base["p_flow_interval_ms"] = interval_ms
-        return base, ai_state
-
-    if scenario == "escalation_cycle":
-        # Cycles every 16 ticks: normal -> waste_detected -> blockage -> confirmed -> recovery
-        phase = tick % 16
-        if phase < 3:
-            pulses, dist = random.randint(42, 50), 28.0
-            ai_state = ("NORMAL", 0, 0.0)
-        elif phase < 5:
-            pulses, dist = random.randint(40, 46), 23.0
-            ai_state = ("HIGH", 4, 28.0)
-        elif phase < 11:
-            pulses, dist = random.randint(1, 3), max(10.0, 21.0 - (phase - 5) * 1.5)
-            ai_state = ("OVERLOADING", 9, 50.0) if phase >= 7 else ("HIGH", 6, 34.0)
-        else:
-            pulses, dist = random.randint(42, 50), 27.0
-            ai_state = ("NORMAL", 0, 0.0)
-        base["p_ultrasonic_cm"] = round(dist, 2)
-        base["p_flow_pulses"] = pulses
-        base["p_flow_interval_ms"] = interval_ms
-        return base, ai_state
-
-    if scenario == "sensor_dropout":
-        mod = tick % 4
-        if mod == 0:
-            base["p_ultrasonic_cm"] = round(random.uniform(25.0, 27.0), 2)
-            base["p_flow_pulses"] = random.randint(40, 48)
-            base["p_flow_interval_ms"] = interval_ms
-        elif mod == 1:
-            base["p_ultrasonic_cm"] = None
-            base["p_flow_pulses"] = random.randint(40, 48)
-            base["p_flow_interval_ms"] = interval_ms
-        elif mod == 2:
-            base["p_ultrasonic_cm"] = round(random.uniform(25.0, 27.0), 2)
-            base["p_flow_pulses"] = None
-            base["p_flow_interval_ms"] = None
-        else:
-            base["p_ultrasonic_cm"] = None
-            base["p_flow_pulses"] = None
-            base["p_flow_interval_ms"] = None
-        return base, None
-
-    if scenario == "device_offline":
-        if tick < 3:
-            base["p_ultrasonic_cm"] = round(random.uniform(26.0, 28.0), 2)
-            base["p_flow_pulses"] = random.randint(38, 46)
-            base["p_flow_interval_ms"] = interval_ms
-            return base, None
-        return None, None
-
-    return None, None
+    rest_post(
+        supabase_url,
+        secret_key,
+        "settings",
+        [
+            {
+                "node_id": node_id,
+                "key": "bridge_heartbeat",
+                "value": json.dumps(payload),
+                "description": "Simulated bridge heartbeat.",
+                "source": "simulated",
+            }
+        ],
+        params="on_conflict=node_id,key",
+        prefer="resolution=merge-duplicates",
+    )
 
 
-def poll_and_ack_command(
+def emit_simulated_reading(
     supabase_url: str,
-    publishable_key: str,
+    secret_key: str,
+    *,
     node_id: str,
-    token: str,
-    ack_status: str,
-    servo_delay_s: float,
-) -> bool:
-    cmds = call_rpc(
+    boot_id: str,
+    seq: int,
+    ultrasonic_cm: float | None,
+    uptime_ms: int,
+    cycle_id: str | None = None,
+) -> None:
+    rest_post(
         supabase_url,
-        publishable_key,
-        "device_next_command",
-        {"p_node_id": node_id, "p_device_token": token},
+        secret_key,
+        "readings",
+        [
+            {
+                "node_id": node_id,
+                "reading_seq": seq,
+                "boot_id": boot_id,
+                "cycle_id": cycle_id,
+                "device_uptime_ms": uptime_ms,
+                "ultrasonic_cm": ultrasonic_cm,
+                "uptime_s": uptime_ms // 1000,
+                "wifi_rssi": -57,
+                "fw": "sim-1.1.0",
+                "source": "simulated",
+            }
+        ],
+        params="on_conflict=node_id,boot_id,reading_seq",
+        prefer="resolution=ignore-duplicates",
     )
-    if not cmds:
-        return False
 
-    cmd = cmds[0] if isinstance(cmds, list) else cmds
-    cmd_id = cmd["id"]
-    action = cmd["action"]
-    servo = cmd["servo"]
-    print(f"[DEMO][CMD] Picked up command id={cmd_id} action={action} servo={servo} (status=sent)")
 
-    time.sleep(servo_delay_s)
-    duration_ms = int(servo_delay_s * 1000)
-    result_msg = (
-        f"[DEMO] Simulated {servo} completed {action}"
-        if ack_status == "done"
-        else f"[DEMO] Simulated {servo} failed during {action}"
-    )
+def emit_simulated_cycle(
+    supabase_url: str,
+    secret_key: str,
+    *,
+    node_id: str,
+    boot_id: str,
+    cycle_id: str,
+    outcome: str,
+    skip_count: int = 0,
+    with_ai_row: bool = True,
+    level: str | None = None,
+    verdict: str | None = None,
+    verdict_reason: str = "no-ai",
+    model_version: str = "none",
+) -> None:
+    now = datetime.now(timezone.utc)
+    if with_ai_row:
+        rest_post(
+            supabase_url,
+            secret_key,
+            "ai_detections",
+            {
+                "node_id": node_id,
+                "cycle_id": cycle_id,
+                "frame_version": 1,
+                "model_version": model_version,
+                "verdict": verdict,
+                "verdict_reason": verdict_reason,
+                "latency_ms": 180,
+                "image_purged_at": now.isoformat(),
+                "label": "no_model" if model_version == "none" else "waste",
+                "confidence": 0.0 if model_version == "none" else 0.88,
+                "bbox": [],
+                "blockage_score": None if level is None else 0.5,
+                "metadata": {
+                    "counts": {} if model_version == "none" else {"waste": 3},
+                    "total_count": 0 if model_version == "none" else 3,
+                    "coverage_pct": None if level is None else 35.0,
+                    "accumulation_level": level,
+                    "timestamp": now.isoformat(),
+                },
+                "source": "simulated",
+            },
+        )
 
-    acked = call_rpc(
+    rest_post(
         supabase_url,
-        publishable_key,
-        "device_ack_command",
-        {
-            "p_node_id": node_id,
-            "p_device_token": token,
-            "p_command_id": cmd_id,
-            "p_status": ack_status,
-            "p_result": result_msg,
-            "p_duration_ms": duration_ms,
-        },
+        secret_key,
+        "cycles",
+        [
+            {
+                "node_id": node_id,
+                "cycle_id": cycle_id,
+                "boot_id": boot_id,
+                "outcome": outcome,
+                "skip_count": skip_count,
+                "started_at": (now - timedelta(seconds=3)).isoformat(),
+                "finished_at": now.isoformat(),
+                "source": "simulated",
+            }
+        ],
+        params="on_conflict=node_id,cycle_id",
+        prefer="resolution=merge-duplicates",
     )
-    print(f"[DEMO][CMD] Acked command id={acked['id']} status={acked['status']} result={acked['result']}")
-    return True
 
 
-def main() -> int:
+def main() -> None:
     root_dir = Path(__file__).resolve().parent.parent
     load_dotenv(root_dir / ".env")
+    load_dotenv(root_dir / "services" / "ai" / ".env")
 
-    parser = argparse.ArgumentParser(description="Simulate ESP32 readings, AI detections, and command acks.")
+    parser = argparse.ArgumentParser(description="Tech Nova Smart Drainage Simulator (No Flow Sensor)")
     parser.add_argument(
         "--scenario",
         default="normal",
-        help="normal | dry_drain | rising_waste | waste_detected | flow_drop_blockage | escalation_cycle | sensor_dropout | device_offline | commands",
+        help="normal | rising_waste | waste_persisting_after_push | chamber_filling_to_full | camera_offline | device_offline | bridge_offline | esp32_reboot",
     )
-    parser.add_argument("--node-id", default=os.getenv("DEVICE_NODE_ID", "node-01"))
-    parser.add_argument("--token", default=os.getenv("DEVICE_TOKEN", ""))
-    parser.add_argument("--interval", type=float, default=2.0, help="Seconds between ticks (default: 2.0)")
-    parser.add_argument("--count", type=int, default=0, help="Number of ticks (0 = run until Ctrl+C)")
-    parser.add_argument("--consume-commands", action="store_true", help="Also poll device_next_command and fake servo acks")
-    parser.add_argument("--with-ai", action="store_true", help="Emit simulated ai_detections rows (requires SUPABASE_SECRET_KEY in .env)")
-    parser.add_argument("--ack-status", choices=["done", "failed"], default="done", help="Status to send in simulated command acks")
-    parser.add_argument("--servo-delay", type=float, default=0.8, help="Simulated servo actuation duration in seconds")
-    parser.add_argument("--fw", default="sim-1.0.0", help="Firmware version tag sent in readings")
+    parser.add_argument("--node-id", default=os.getenv("NODE_ID", "node-01"))
+    parser.add_argument("--interval", type=float, default=2.0)
+    parser.add_argument("--count", type=int, default=12)
     args = parser.parse_args()
 
-    scenario_key = SCENARIO_ALIASES.get(args.scenario.lower())
-    if not scenario_key:
-        print(f"Unknown scenario '{args.scenario}'. Valid options: {', '.join(sorted(set(SCENARIO_ALIASES.values())))}", file=sys.stderr)
-        return 1
+    scenario = SCENARIO_ALIASES.get(args.scenario.strip().lower())
+    if not scenario:
+        print(f"[SIM] Unknown scenario: {args.scenario}", file=sys.stderr)
+        sys.exit(1)
 
-    supabase_url = os.getenv("SUPABASE_URL", "").rstrip("/")
-    publishable_key = os.getenv("SUPABASE_PUBLISHABLE_KEY", "")
-    secret_key = os.getenv("SUPABASE_SECRET_KEY", "")
+    supa_url = os.getenv("SUPABASE_URL", "").strip()
+    secret_key = os.getenv("SUPABASE_SECRET_KEY", "").strip()
+    if not supa_url or not secret_key:
+        print("[SIM] Missing SUPABASE_URL or SUPABASE_SECRET_KEY in .env", file=sys.stderr)
+        sys.exit(1)
 
-    if not supabase_url or not publishable_key:
-        print("Error: SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY must be set in environment or .env", file=sys.stderr)
-        return 1
-    if not args.token:
-        print("Error: DEVICE_TOKEN must be set in environment/.env or passed via --token", file=sys.stderr)
-        return 1
+    boot_id = secrets.token_hex(4)
+    seq = 0
+    print(f"[SIM] Scenario={scenario} node={args.node_id} boot_id={boot_id}")
 
-    interval_ms = max(100, int(args.interval * 1000))
-    consume_commands = args.consume_commands or scenario_key == "commands"
-    emit_ai = args.with_ai or scenario_key in ("waste_detected", "flow_drop_blockage", "escalation_cycle")
+    if scenario == "bridge_offline":
+        stale_time = datetime.now(timezone.utc) - timedelta(minutes=5)
+        upsert_heartbeat(
+            supa_url,
+            secret_key,
+            args.node_id,
+            bridge_online=False,
+            main_esp_online=False,
+            camera_online=False,
+            last_beat=stale_time,
+        )
+        print("[SIM] Published stale bridge_heartbeat (5 min old) -> BRIDGE OFFLINE")
+        return
 
-    print(
-        f"[DEMO][SIMULATOR] node_id={args.node_id} scenario={scenario_key} "
-        f"interval={args.interval}s consume_commands={consume_commands} emit_ai={emit_ai and bool(secret_key)}"
-    )
+    for step in range(args.count):
+        seq += 1
+        uptime_ms = (step + 1) * int(args.interval * 1000)
 
-    tick = 0
-    uptime_s = 1
-    offline_announced = False
+        if scenario == "normal":
+            dist = 24.0
+            upsert_heartbeat(supa_url, secret_key, args.node_id)
+            emit_simulated_reading(
+                supa_url, secret_key, node_id=args.node_id, boot_id=boot_id, seq=seq, ultrasonic_cm=dist, uptime_ms=uptime_ms
+            )
+            print(f"[SIM] step={step+1} normal ultrasonic_cm={dist}")
 
-    try:
-        while args.count == 0 or tick < args.count:
-            if scenario_key != "commands":
-                reading_payload, ai_tuple = build_tick_data(
-                    scenario=scenario_key,
-                    tick=tick,
-                    interval_ms=interval_ms,
-                    uptime_s=uptime_s,
-                    fw=args.fw,
-                    node_id=args.node_id,
-                    token=args.token,
+        elif scenario == "rising_waste":
+            dist = max(4.5, 22.0 - step * 2.0)
+            upsert_heartbeat(supa_url, secret_key, args.node_id, model_connected=True)
+            cid = f"{boot_id}-{step+1}" if dist <= 5.0 else None
+            emit_simulated_reading(
+                supa_url, secret_key, node_id=args.node_id, boot_id=boot_id, seq=seq, ultrasonic_cm=dist, uptime_ms=uptime_ms, cycle_id=cid
+            )
+            if cid:
+                emit_simulated_cycle(
+                    supa_url, secret_key, node_id=args.node_id, boot_id=boot_id, cycle_id=cid, outcome="push",
+                    level="HIGH", verdict="PUSH", verdict_reason="waste_detected:count>=1", model_version="sim-v1"
                 )
-                if reading_payload is None:
-                    if not offline_announced:
-                        print("[DEMO][OFFLINE] Device stopped sending readings; wait > stale_timeout_s to observe STALE/OFFLINE.")
-                        offline_announced = True
-                else:
-                    try:
-                        row = call_rpc(supabase_url, publishable_key, "device_ingest_reading", reading_payload)
-                        print(
-                            f"[DEMO][READING] id={row['id']} node={row['node_id']} "
-                            f"ultrasonic_cm={row['ultrasonic_cm']} pulses={row['flow_pulses']} "
-                            f"interval_ms={row['flow_interval_ms']} source={row['source']}"
-                        )
-                    except urllib.error.HTTPError as exc:
-                        err = exc.read().decode("utf-8", errors="replace")
-                        print(f"[SIMULATOR] RPC device_ingest_reading failed HTTP {exc.code}: {err}", file=sys.stderr)
-                        return 1
+            print(f"[SIM] step={step+1} rising_waste ultrasonic_cm={dist} cycle={cid}")
 
-                    if emit_ai and ai_tuple is not None and secret_key:
-                        lvl, cnt, cov = ai_tuple
-                        try:
-                            post_simulated_ai(supabase_url, secret_key, args.node_id, lvl, cnt, cov)
-                            print(f"[DEMO][AI] level={lvl} count={cnt} coverage={cov}%")
-                        except urllib.error.HTTPError as exc:
-                            err = exc.read().decode("utf-8", errors="replace")
-                            print(f"[SIMULATOR] ai_detections insert failed HTTP {exc.code}: {err}", file=sys.stderr)
+        elif scenario == "waste_persisting_after_push":
+            upsert_heartbeat(supa_url, secret_key, args.node_id, model_connected=False)
+            cid = f"{boot_id}-1"
+            if step == 0:
+                emit_simulated_cycle(
+                    supa_url, secret_key, node_id=args.node_id, boot_id=boot_id, cycle_id=cid, outcome="push",
+                    with_ai_row=True, level=None, verdict=None, verdict_reason="no-ai", model_version="none"
+                )
+            dist = 4.8 if step < 6 else 18.0
+            emit_simulated_reading(
+                supa_url, secret_key, node_id=args.node_id, boot_id=boot_id, seq=seq, ultrasonic_cm=dist, uptime_ms=uptime_ms, cycle_id=cid if step == 0 else None
+            )
+            print(f"[SIM] step={step+1} stuck_waste ultrasonic_cm={dist}")
 
-            if consume_commands:
-                try:
-                    poll_and_ack_command(
-                        supabase_url=supabase_url,
-                        publishable_key=publishable_key,
-                        node_id=args.node_id,
-                        token=args.token,
-                        ack_status=args.ack_status,
-                        servo_delay_s=args.servo_delay,
-                    )
-                except urllib.error.HTTPError as exc:
-                    err = exc.read().decode("utf-8", errors="replace")
-                    print(f"[SIMULATOR] Command RPC failed HTTP {exc.code}: {err}", file=sys.stderr)
-                    return 1
+        elif scenario == "chamber_filling_to_full":
+            dist = max(5.5, 30.0 - step * 2.5)
+            upsert_heartbeat(supa_url, secret_key, args.node_id)
+            emit_simulated_reading(
+                supa_url, secret_key, node_id=args.node_id, boot_id=boot_id, seq=seq, ultrasonic_cm=dist, uptime_ms=uptime_ms
+            )
+            print(f"[SIM] step={step+1} chamber_filling ultrasonic_cm={dist}")
 
-            tick += 1
-            uptime_s += max(1, int(round(args.interval)))
-            if args.count == 0 or tick < args.count:
-                time.sleep(args.interval)
-    except KeyboardInterrupt:
-        print("\n[DEMO][SIMULATOR] Stopped by user.")
-    return 0
+        elif scenario == "camera_offline":
+            upsert_heartbeat(supa_url, secret_key, args.node_id, camera_online=False)
+            emit_simulated_reading(
+                supa_url, secret_key, node_id=args.node_id, boot_id=boot_id, seq=seq, ultrasonic_cm=15.0, uptime_ms=uptime_ms
+            )
+            if step == 1:
+                emit_simulated_cycle(
+                    supa_url, secret_key, node_id=args.node_id, boot_id=boot_id, cycle_id=f"{boot_id}-camfail",
+                    outcome="fallback", with_ai_row=False
+                )
+            print(f"[SIM] step={step+1} camera_offline")
+
+        elif scenario == "device_offline":
+            if step < 2:
+                upsert_heartbeat(supa_url, secret_key, args.node_id, main_esp_online=True)
+                emit_simulated_reading(
+                    supa_url, secret_key, node_id=args.node_id, boot_id=boot_id, seq=seq, ultrasonic_cm=16.0, uptime_ms=uptime_ms
+                )
+                print(f"[SIM] step={step+1} device_offline warmup")
+            else:
+                upsert_heartbeat(supa_url, secret_key, args.node_id, main_esp_online=False)
+                print(f"[SIM] step={step+1} ESP32 silent (wait for stale_timeout_s)")
+
+        elif scenario == "esp32_reboot":
+            if step == 3:
+                boot_id = secrets.token_hex(4)
+                seq = 1
+                print(f"[SIM] REBOOT! New boot_id={boot_id}, seq reset to 1")
+            upsert_heartbeat(supa_url, secret_key, args.node_id)
+            emit_simulated_reading(
+                supa_url, secret_key, node_id=args.node_id, boot_id=boot_id, seq=seq, ultrasonic_cm=19.0, uptime_ms=uptime_ms
+            )
+            print(f"[SIM] step={step+1} boot_id={boot_id} seq={seq}")
+
+        if step < args.count - 1:
+            time.sleep(args.interval)
+
+    print("[SIM] Completed.")
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()
