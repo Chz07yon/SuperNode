@@ -34,8 +34,7 @@ function playAlertBeep() {
 }
 
 export default function AlertsPage() {
-  const { alerts, events, refetchAlerts, engineOnline, engineAgeSeconds } =
-    useNodeContext();
+  const { alerts, events, refetchAlerts } = useNodeContext();
 
   const [tab, setTab] = useState<AlertTab>("all");
   const [soundEnabled, setSoundEnabled] = useState(false); // OFF by default
@@ -123,11 +122,10 @@ export default function AlertsPage() {
           <button
             type="button"
             onClick={() => setSoundEnabled((s) => !s)}
-            className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1 text-xs ${
-              soundEnabled
-                ? "border-cyan-600 bg-cyan-950 text-cyan-200"
-                : "border-navy-700 bg-navy-900 text-slate-400 hover:text-slate-200"
-            }`}
+            className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1 text-xs ${soundEnabled
+              ? "border-cyan-600 bg-cyan-950 text-cyan-200"
+              : "border-navy-700 bg-navy-900 text-slate-400 hover:text-slate-200"
+              }`}
             title="Optional audio chime on new critical alerts (off by default)"
           >
             {soundEnabled ? (
@@ -145,11 +143,10 @@ export default function AlertsPage() {
                   key={key}
                   type="button"
                   onClick={() => setTab(key)}
-                  className={`rounded border px-2.5 py-1 text-xs capitalize ${
-                    tab === key
-                      ? "border-cyan-600 bg-cyan-950 text-cyan-200"
-                      : "border-navy-700 bg-navy-900 text-slate-400 hover:text-slate-200"
-                  }`}
+                  className={`rounded border px-2.5 py-1 text-xs capitalize ${tab === key
+                    ? "border-cyan-600 bg-cyan-950 text-cyan-200"
+                    : "border-navy-700 bg-navy-900 text-slate-400 hover:text-slate-200"
+                    }`}
                 >
                   {key}
                 </button>
@@ -158,24 +155,6 @@ export default function AlertsPage() {
           </div>
         </div>
       </div>
-
-      {/* Engine Heartbeat Offline Banner */}
-      {!engineOnline && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-amber-700 bg-amber-950/60 px-3.5 py-2.5 text-xs text-amber-100">
-          <div className="flex items-center gap-2">
-            <AlertTriangle className="h-4 w-4 text-amber-400" />
-            <span className="font-semibold">Detection engine offline</span>
-            <span className="text-amber-200">
-              {engineAgeSeconds === null
-                ? "No decision engine heartbeat received yet."
-                : `Last heartbeat was ${engineAgeSeconds}s ago (> 20s timeout).`}
-            </span>
-          </div>
-          <span className="font-mono text-[11px] text-amber-300">
-            Run npm run dev:all or npm run engine
-          </span>
-        </div>
-      )}
 
       {/* Critical Alert Banner */}
       {openCriticalAlerts.length > 0 && (
@@ -230,8 +209,8 @@ export default function AlertsPage() {
                         alert.severity === "critical"
                           ? "critical"
                           : alert.severity === "warning"
-                          ? "warning"
-                          : "info"
+                            ? "warning"
+                            : "info"
                       }
                       label={alert.severity}
                     />
@@ -240,8 +219,8 @@ export default function AlertsPage() {
                         alert.status === "resolved"
                           ? "normal"
                           : alert.status === "acknowledged"
-                          ? "info"
-                          : "warning"
+                            ? "info"
+                            : "warning"
                       }
                       label={alert.status}
                       showDot={false}
@@ -321,8 +300,8 @@ export default function AlertsPage() {
                           ev.severity === "critical"
                             ? "critical"
                             : ev.severity === "warning"
-                            ? "warning"
-                            : "info"
+                              ? "warning"
+                              : "info"
                         }
                         label={ev.severity}
                       />

@@ -24,7 +24,6 @@ import { DemoBadge } from "@/components/ui/DemoBadge";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 
 type AnalyticsTab =
-  | "flow"
   | "ultrasonic"
   | "accumulation"
   | "ai_detections"
@@ -36,7 +35,6 @@ type AnalyticsTab =
 type RangePreset = "1h" | "24h" | "7d" | "custom";
 
 const TABS: Array<{ id: AnalyticsTab; label: string }> = [
-  { id: "flow", label: "Flow" },
   { id: "ultrasonic", label: "Ultrasonic" },
   { id: "accumulation", label: "Accumulation Trend" },
   { id: "ai_detections", label: "AI Detections" },
@@ -120,9 +118,16 @@ function SourceCell({ source }: { source: string }) {
 }
 
 export default function HistoryAnalyticsPage() {
-  const { nodeId, settings, sourceFilter } = useNodeContext();
+  const {
+    nodeId,
+    sourceFilter,
+    alerts: ctxAlerts,
+    mechanicalOperations: ctxMech,
+    chamberHistory: ctxChamber,
+    maintenanceRecords: ctxMaint,
+  } = useNodeContext();
 
-  const [activeTab, setActiveTab] = useState<AnalyticsTab>("flow");
+  const [activeTab, setActiveTab] = useState<AnalyticsTab>("ultrasonic");
   const [preset, setPreset] = useState<RangePreset>("24h");
   const [hideSimulated, setHideSimulated] = useState<boolean>(
     sourceFilter === "hardware"
@@ -183,15 +188,166 @@ export default function HistoryAnalyticsPage() {
   }, [preset, rangeAnchorMs, customStart, customEnd]);
 
   const fetchTabData = useCallback(async () => {
-    if (!isSupabaseConfigured()) return;
+    const includeSimulated = !hideSimulated;
+    const now = Date.now();
+    const iso = (m: number) => new Date(now - m * 60000).toISOString();
+
+    if (!isSupabaseConfigured()) {
+      setLoadError(null);
+      if (!includeSimulated) {
+        setReadingBuckets([]);
+        setAiBuckets([]);
+        setAiRows([]);
+        setOverloadingEvents([]);
+        setOverloadingAlerts([]);
+        setMechRows([]);
+        setAlertRows([]);
+        setChamberRows([]);
+        setMaintRows([]);
+        return;
+      }
+
+      setReadingBuckets([
+        {
+          bucket_ts: iso(45),
+          sample_count: 12,
+          flow_l_min_avg: null,
+          flow_l_min_min: null,
+          flow_l_min_max: null,
+          pulses_per_sec_avg: null,
+          pulses_per_sec_min: null,
+          pulses_per_sec_max: null,
+          ultrasonic_cm_avg: 21.2,
+          ultrasonic_cm_min: 20.5,
+          ultrasonic_cm_max: 21.8,
+          has_simulated: true,
+          dominant_source: "simulated",
+        },
+        {
+          bucket_ts: iso(30),
+          sample_count: 12,
+          flow_l_min_avg: null,
+          flow_l_min_min: null,
+          flow_l_min_max: null,
+          pulses_per_sec_avg: null,
+          pulses_per_sec_min: null,
+          pulses_per_sec_max: null,
+          ultrasonic_cm_avg: 19.9,
+          ultrasonic_cm_min: 19.4,
+          ultrasonic_cm_max: 20.4,
+          has_simulated: true,
+          dominant_source: "simulated",
+        },
+        {
+          bucket_ts: iso(15),
+          sample_count: 12,
+          flow_l_min_avg: null,
+          flow_l_min_min: null,
+          flow_l_min_max: null,
+          pulses_per_sec_avg: null,
+          pulses_per_sec_min: null,
+          pulses_per_sec_max: null,
+          ultrasonic_cm_avg: 18.8,
+          ultrasonic_cm_min: 18.3,
+          ultrasonic_cm_max: 19.3,
+          has_simulated: true,
+          dominant_source: "simulated",
+        },
+      ]);
+
+      setAiBuckets([
+        {
+          bucket_ts: iso(45),
+          sample_count: 8,
+          coverage_avg: 4.5,
+          coverage_min: 1.0,
+          coverage_max: 8.2,
+          object_count_avg: 1,
+          object_count_max: 2,
+          confidence_avg: 0.72,
+          has_simulated: true,
+          dominant_source: "simulated",
+        },
+        {
+          bucket_ts: iso(30),
+          sample_count: 8,
+          coverage_avg: 9.8,
+          coverage_min: 6.0,
+          coverage_max: 14.5,
+          object_count_avg: 2,
+          object_count_max: 3,
+          confidence_avg: 0.78,
+          has_simulated: true,
+          dominant_source: "simulated",
+        },
+        {
+          bucket_ts: iso(15),
+          sample_count: 8,
+          coverage_avg: 6.2,
+          coverage_min: 3.1,
+          coverage_max: 9.0,
+          object_count_avg: 1,
+          object_count_max: 2,
+          confidence_avg: 0.75,
+          has_simulated: true,
+          dominant_source: "simulated",
+        },
+      ]);
+
+      setAiRows([
+        {
+          id: 901,
+          node_id: nodeId,
+          label: "plastic bag",
+          confidence: 0.78,
+          bbox: [],
+          blockage_score: 0.14,
+          snapshot_path: null,
+          metadata: { coverage_pct: 14.2, accumulation_level: "MODERATE" },
+          source: "simulated",
+          created_at: iso(12),
+        },
+        {
+          id: 902,
+          node_id: nodeId,
+          label: "wrapper",
+          confidence: 0.69,
+          bbox: [],
+          blockage_score: 0.08,
+          snapshot_path: null,
+          metadata: { coverage_pct: 8.1, accumulation_level: "NORMAL" },
+          source: "simulated",
+          created_at: iso(25),
+        },
+      ]);
+
+      setOverloadingEvents([
+        {
+          id: 801,
+          node_id: nodeId,
+          event_type: "decision_state_changed",
+          severity: "warning",
+          message: "Sample debris alert near primary screen (cleared after push cycle)",
+          payload: { blockage_state: "POTENTIAL_BLOCKAGE" },
+          source: "simulated",
+          created_at: iso(40),
+        },
+      ]);
+      setOverloadingAlerts([]);
+      setMechRows(ctxMech.slice(0, 3));
+      setAlertRows(ctxAlerts.slice(0, 3));
+      setChamberRows(ctxChamber.slice(0, 3));
+      setMaintRows(ctxMaint.slice(0, 3));
+      return;
+    }
+
     setLoading(true);
     setLoadError(null);
 
     try {
       const supabase = getSupabaseBrowserClient();
-      const includeSimulated = !hideSimulated;
 
-      if (activeTab === "flow" || activeTab === "ultrasonic") {
+      if (activeTab === "ultrasonic") {
         const { data, error } = await supabase.rpc(
           "analytics_readings_buckets",
           {
@@ -319,7 +475,18 @@ export default function HistoryAnalyticsPage() {
     } finally {
       setLoading(false);
     }
-  }, [activeTab, nodeId, startIso, endIso, bucket.seconds, hideSimulated]);
+  }, [
+    activeTab,
+    nodeId,
+    startIso,
+    endIso,
+    bucket.seconds,
+    hideSimulated,
+    ctxAlerts,
+    ctxMech,
+    ctxChamber,
+    ctxMaint,
+  ]);
 
   useEffect(() => {
     void fetchTabData();
@@ -331,17 +498,6 @@ export default function HistoryAnalyticsPage() {
       ? `${d.toLocaleDateString([], { month: "short", day: "numeric" })} ${d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
       : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   };
-
-  const flowChartData: BucketChartPoint[] = useMemo(() => {
-    const useLMin = settings.flowPulsesPerLitre !== null;
-    return readingBuckets.map((b) => ({
-      label: formatBucketLabel(b.bucket_ts),
-      avg: useLMin ? b.flow_l_min_avg : b.pulses_per_sec_avg,
-      min: useLMin ? b.flow_l_min_min : b.pulses_per_sec_min,
-      max: useLMin ? b.flow_l_min_max : b.pulses_per_sec_max,
-    }));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [readingBuckets, settings.flowPulsesPerLitre, preset]);
 
   const ultrasonicChartData: BucketChartPoint[] = useMemo(
     () =>
@@ -561,64 +717,6 @@ export default function HistoryAnalyticsPage() {
       )}
 
       {/* Tab Content */}
-      {activeTab === "flow" && (
-        <div className="space-y-4">
-          <BucketRangeChart
-            title="Flow Rate (Avg / Min / Max)"
-            unit={settings.flowPulsesPerLitre !== null ? "L/min" : "pulses/sec"}
-            data={flowChartData}
-            bucketLabel={bucket.label}
-            loading={loading}
-          />
-          <div className="rounded border border-navy-700 bg-navy-900 p-3.5">
-            <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-300">
-              Aggregated Flow Buckets ({readingBuckets.length})
-            </h3>
-            <div className="max-h-72 overflow-y-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="border-b border-navy-700 text-[10px] uppercase text-slate-400">
-                  <tr>
-                    <th className="py-1.5 pr-2">Bucket</th>
-                    <th className="py-1.5 pr-2">Source</th>
-                    <th className="py-1.5 pr-2">Samples</th>
-                    <th className="py-1.5 pr-2">Avg</th>
-                    <th className="py-1.5 pr-2">Min</th>
-                    <th className="py-1.5">Max</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-navy-800">
-                  {[...readingBuckets].reverse().map((b) => {
-                    const useLMin = settings.flowPulsesPerLitre !== null;
-                    return (
-                      <tr key={b.bucket_ts}>
-                        <td className="py-1.5 pr-2 font-mono text-[11px] text-slate-300">
-                          {new Date(b.bucket_ts).toLocaleString()}
-                        </td>
-                        <td className="py-1.5 pr-2">
-                          <SourceCell source={b.dominant_source} />
-                        </td>
-                        <td className="py-1.5 pr-2 font-mono text-slate-400">
-                          {b.sample_count}
-                        </td>
-                        <td className="py-1.5 pr-2 font-mono text-slate-100">
-                          {(useLMin ? b.flow_l_min_avg : b.pulses_per_sec_avg) ?? "—"}
-                        </td>
-                        <td className="py-1.5 pr-2 font-mono text-slate-400">
-                          {(useLMin ? b.flow_l_min_min : b.pulses_per_sec_min) ?? "—"}
-                        </td>
-                        <td className="py-1.5 font-mono text-slate-400">
-                          {(useLMin ? b.flow_l_min_max : b.pulses_per_sec_max) ?? "—"}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      )}
-
       {activeTab === "ultrasonic" && (
         <div className="space-y-4">
           <BucketRangeChart

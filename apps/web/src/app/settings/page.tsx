@@ -8,12 +8,6 @@ import { StatusBadge } from "@/components/ui/StatusBadge";
 
 const SETTING_FIELDS = [
   {
-    key: "flow_pulses_per_litre",
-    label: "Flow Calibration (pulses / litre)",
-    placeholder: "Unset — enter measured pulses per litre",
-    hint: "When empty, readings_with_flow returns NULL and flow displays Uncalibrated + pulses/sec.",
-  },
-  {
     key: "chamber_empty_cm",
     label: "Chamber Empty Distance (cm)",
     placeholder: "Unset — measure distance when chamber is empty",
@@ -38,12 +32,6 @@ const SETTING_FIELDS = [
     hint: "Default 15s. Marks telemetry STALE and ESP32 OFFLINE when readings stop.",
   },
   {
-    key: "blockage_flow_drop_pct",
-    label: "Blockage Flow Drop Threshold (%)",
-    placeholder: "Unset",
-    hint: "Flow drop % threshold used for blockage detection.",
-  },
-  {
     key: "blockage_min_ai_confidence",
     label: "Blockage Min AI Confidence (0–1)",
     placeholder: "Unset (e.g. 0.65)",
@@ -60,18 +48,6 @@ const SETTING_FIELDS = [
     label: "Blockage Hysteresis Clear Windows",
     placeholder: "Unset (default 2)",
     hint: "Consecutive healthy windows required to clear CONFIRMED_OVERLOADING.",
-  },
-  {
-    key: "flow_active_min_l_min",
-    label: "Active Flow Minimum (L/min)",
-    placeholder: "Unset (default 0.8)",
-    hint: "Minimum calibrated flow considered active for the rolling baseline.",
-  },
-  {
-    key: "flow_active_min_pulses_per_sec",
-    label: "Active Flow Minimum (pulses/sec)",
-    placeholder: "Unset (default 2.5)",
-    hint: "Minimum raw pulse rate considered active when uncalibrated.",
   },
   {
     key: "command_expiry_s",
@@ -118,20 +94,15 @@ export default function DevicesSettingsPage() {
         body: JSON.stringify({
           node_id: nodeId,
           values: {
-            flow_pulses_per_litre: formValues.flow_pulses_per_litre ?? "",
             chamber_empty_cm: formValues.chamber_empty_cm ?? "",
             chamber_full_cm: formValues.chamber_full_cm ?? "",
             chamber_nearly_full_pct: formValues.chamber_nearly_full_pct ?? "",
             stale_timeout_s: formValues.stale_timeout_s ?? "",
-            blockage_flow_drop_pct: formValues.blockage_flow_drop_pct ?? "",
             blockage_min_ai_confidence:
               formValues.blockage_min_ai_confidence ?? "",
             blockage_persistence_window_s:
               formValues.blockage_persistence_window_s ?? "",
             blockage_clear_windows: formValues.blockage_clear_windows ?? "",
-            flow_active_min_l_min: formValues.flow_active_min_l_min ?? "",
-            flow_active_min_pulses_per_sec:
-              formValues.flow_active_min_pulses_per_sec ?? "",
             command_expiry_s: formValues.command_expiry_s ?? "",
             servo_debris_pusher: formValues.servo_debris_pusher ?? "",
             servo_bypass_gate: formValues.servo_bypass_gate ?? "",

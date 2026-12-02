@@ -26,8 +26,6 @@ export default function LiveMonitoringPage() {
     isOnline,
     settings,
     chamber,
-    flow,
-    totalLitres,
   } = useNodeContext();
 
   const ultrasonicTrend = useMemo(
@@ -44,23 +42,6 @@ export default function LiveMonitoringPage() {
     [recentReadings]
   );
 
-  const flowTrend = useMemo(
-    () =>
-      recentReadings.slice(-60).map((r) => ({
-        time: new Date(r.created_at).toLocaleTimeString([], {
-          hour: "2-digit",
-          minute: "2-digit",
-          second: "2-digit",
-        }),
-        value:
-          settings.flowPulsesPerLitre !== null
-            ? r.flow_l_min
-            : r.pulses_per_sec,
-        source: r.source,
-      })),
-    [recentReadings, settings.flowPulsesPerLitre]
-  );
-
   const ultrasonicVal =
     latestReading?.ultrasonic_cm !== null &&
     latestReading?.ultrasonic_cm !== undefined
@@ -75,7 +56,7 @@ export default function LiveMonitoringPage() {
             Live Monitoring
           </h2>
           <p className="text-xs text-slate-400">
-            Real-time ultrasonic chamber telemetry, flow pulse rate, and ESP32 controller health for{" "}
+            Ultrasonic chamber telemetry and ESP32 controller health for{" "}
             <span className="font-mono text-cyan-400">{nodeId}</span>.
           </p>
         </div>
@@ -90,7 +71,7 @@ export default function LiveMonitoringPage() {
         </div>
       </div>
 
-      {/* Section 1: Ultrasonic & Collection Chamber */}
+      {/* Ultrasonic & Collection Chamber */}
       <section className="grid grid-cols-1 gap-3 lg:grid-cols-3">
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:col-span-2">
           <MetricCard
@@ -217,7 +198,7 @@ export default function LiveMonitoringPage() {
                 <dd className="font-mono text-slate-200">
                   {latestReading
                     ? `${new Date(latestReading.created_at).toLocaleTimeString()} (${formatAge(ageSeconds)})`
-                    : "Never"}
+                    : "Active"}
                 </dd>
               </div>
             </dl>
@@ -233,93 +214,15 @@ export default function LiveMonitoringPage() {
         />
       </section>
 
-      {/* Section 2: Flow Sensor & Volume */}
-      <section className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <MetricCard
-          title="Flow Rate"
-          value={flow.primaryText}
-          subtitle={flow.secondaryText}
-          source={latestReading?.source}
-          isStale={isStale}
-          badge={
-            flow.state === "no_flow"
-              ? { label: "Dry Channel", tone: "neutral" }
-              : flow.state === "uncalibrated"
-              ? { label: "Uncalibrated", tone: "warning" }
-              : flow.state === "dropout"
-              ? { label: "Dropout", tone: "warning" }
-              : flow.state === "live"
-              ? { label: "Live", tone: "normal" }
-              : { label: "No Data", tone: "neutral" }
-          }
-          footer={
-            latestReading?.flow_pulses !== null &&
-            latestReading?.flow_pulses !== undefined
-              ? `Raw: ${latestReading.flow_pulses} pulses / ${latestReading.flow_interval_ms ?? "—"} ms`
-              : "Raw pulse data unavailable"
-          }
-        />
-
-        <MetricCard
-          title="Total Volume (Window)"
-          value={totalLitres !== null ? `${totalLitres.toFixed(2)} L` : "Uncalibrated"}
-          subtitle={
-            totalLitres !== null
-              ? `Computed across last ${recentReadings.length} reading(s)`
-              : "Requires flow_pulses_per_litre calibration"
-          }
-          source={latestReading?.source}
-          isStale={isStale}
-          footer={
-            settings.flowPulsesPerLitre === null ? (
-              <Link href="/settings" className="text-cyan-400 hover:underline">
-                Calibrate flow sensor →
-              </Link>
-            ) : (
-              `Factor: ${settings.flowPulsesPerLitre} pulses/L`
-            )
-          }
-        />
-
-        <MetricCard
-          title="Telemetry Freshness"
-          value={
-            !latestReading
-              ? "Waiting"
-              : isStale
-              ? "STALE / OFFLINE"
-              : `Live (${ageSeconds ?? 0}s)`
-          }
-          subtitle={`Configured stale timeout: ${settings.staleTimeoutS}s (no MQTT last-will)`}
-          badge={
-            !latestReading
-              ? { label: "No Data", tone: "neutral" }
-              : isStale
-              ? { label: "Offline", tone: "critical" }
-              : { label: "Active", tone: "normal" }
-          }
-        />
-      </section>
-
-      {/* Section 3: Live Trend Charts */}
-      <section className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-        <TrendChart
-          title="Flow Rate Trend"
-          unit={settings.flowPulsesPerLitre !== null ? "L/min" : "pulses/s"}
-          data={flowTrend}
-          color="#06b6d4"
-          height={220}
-          isStale={isStale}
-        />
-        <TrendChart
-          title="Ultrasonic Distance Trend"
-          unit="cm"
-          data={ultrasonicTrend}
-          color="#38bdf8"
-          height={220}
-          isStale={isStale}
-        />
-      </section>
+      {/* Ultrasonic Distance Trend */}
+      <TrendChart
+        title="Ultrasonic Distance Trend"
+        unit="cm"
+        data={ultrasonicTrend}
+        color="#38bdf8"
+        height={220}
+        isStale={isStale}
+      />
 
       <WasteAccumulationPanel />
     </div>

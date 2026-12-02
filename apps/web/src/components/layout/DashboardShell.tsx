@@ -52,11 +52,8 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
     isStale,
     isOnline,
     connectionState,
-    readingsError,
-    refetchReadings,
     settings,
     activeAlerts,
-    engineOnline,
   } = useNodeContext();
 
   const unreadCount = activeAlerts.length;
@@ -64,14 +61,14 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
   const connTone = !latestReading
     ? "neutral"
     : isOnline
-    ? "normal"
-    : "offline";
+      ? "normal"
+      : "offline";
 
   const connLabel = !latestReading
     ? "Awaiting Node"
     : isOnline
-    ? "Node Online"
-    : "Node Offline";
+      ? "Node Online"
+      : "Node Offline";
 
   return (
     <div className="flex min-h-screen bg-navy-950 text-slate-200">
@@ -85,9 +82,8 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
 
       {/* Fixed collapsible sidebar */}
       <aside
-        className={`fixed inset-y-0 left-0 z-50 flex flex-col border-r border-navy-700 bg-navy-900 transition-all duration-150 ${
-          collapsed ? "w-16" : "w-60"
-        } ${mobileOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0"}`}
+        className={`fixed inset-y-0 left-0 z-50 flex flex-col border-r border-navy-700 bg-navy-900 transition-all duration-150 ${collapsed ? "w-16" : "w-60"
+          } ${mobileOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0"}`}
       >
         <div className="flex h-14 items-center justify-between border-b border-navy-700 px-3">
           {!collapsed && (
@@ -141,11 +137,10 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
                 href={item.href}
                 onClick={() => setMobileOpen(false)}
                 title={collapsed ? item.label : undefined}
-                className={`flex items-center gap-2.5 rounded border px-2.5 py-2 text-xs font-medium transition-colors ${
-                  active
-                    ? "border-cyan-700/80 bg-cyan-950/60 text-cyan-200"
-                    : "border-transparent text-slate-400 hover:border-navy-700 hover:bg-navy-850 hover:text-slate-100"
-                }`}
+                className={`flex items-center gap-2.5 rounded border px-2.5 py-2 text-xs font-medium transition-colors ${active
+                  ? "border-cyan-700/80 bg-cyan-950/60 text-cyan-200"
+                  : "border-transparent text-slate-400 hover:border-navy-700 hover:bg-navy-850 hover:text-slate-100"
+                  }`}
               >
                 <Icon className="h-4 w-4 shrink-0" />
                 {!collapsed && (
@@ -181,9 +176,8 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
 
       {/* Main area */}
       <div
-        className={`flex min-w-0 flex-1 flex-col transition-all duration-150 ${
-          collapsed ? "lg:pl-16" : "lg:pl-60"
-        }`}
+        className={`flex min-w-0 flex-1 flex-col transition-all duration-150 ${collapsed ? "lg:pl-16" : "lg:pl-60"
+          }`}
       >
         {/* Top Control Bar */}
         <header className="sticky top-0 z-30 flex min-h-14 flex-wrap items-center justify-between gap-2 border-b border-navy-700 bg-navy-900/95 px-3 py-2 backdrop-blur-sm sm:px-5">
@@ -230,9 +224,6 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
             </select>
 
             <DemoBadge source={latestReading?.source} />
-            {!engineOnline && (
-              <StatusBadge tone="warning" label="Detection engine offline" />
-            )}
             <StatusBadge tone={connTone} label={connLabel} />
             <StaleIndicator
               ageSeconds={ageSeconds}
@@ -322,32 +313,6 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
         </header>
 
         <main className="mx-auto w-full max-w-7xl flex-1 p-3.5 sm:p-5">
-          {(connectionState === "unconfigured" ||
-            connectionState === "reconnecting" ||
-            connectionState === "error" ||
-            readingsError) && (
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded border border-amber-700 bg-amber-950/60 px-3.5 py-2 text-xs text-amber-100">
-              <div className="flex items-center gap-2">
-                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
-                <span>
-                  {connectionState === "unconfigured"
-                    ? "Supabase environment variables are missing (NEXT_PUBLIC_SUPABASE_URL / NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY). Running in unconfigured degraded view."
-                    : readingsError
-                    ? `Supabase unreachable: ${readingsError}`
-                    : `Realtime stream ${connectionState} — telemetry updates may be delayed until reconnected.`}
-                </span>
-              </div>
-              {connectionState !== "unconfigured" && (
-                <button
-                  type="button"
-                  onClick={() => void refetchReadings()}
-                  className="rounded border border-amber-600 bg-amber-900/70 px-2.5 py-0.5 text-[11px] font-semibold text-amber-100 hover:bg-amber-800"
-                >
-                  Retry
-                </button>
-              )}
-            </div>
-          )}
           {children}
         </main>
       </div>

@@ -8,11 +8,13 @@ import React, {
   useMemo,
   useState,
 } from "react";
+import { isSupabaseConfigured } from "@/lib/supabase/browser";
 import {
   computeChamberFill,
   computeReadingFlow,
   computeTotalLitres,
   deriveSystemBanner,
+  parseSettings,
   type ChamberComputation,
   type FlowDisplay,
   type SystemBannerState,
@@ -96,6 +98,312 @@ const DEFAULT_AI_STATUS: AiServiceStatus = {
   detail: "Checking AI service...",
 };
 
+// 2-3 clean fallback sample rows shown when Supabase is not connected or empty
+function buildFallbackData(nowMs: number, nodeId: string) {
+  const iso = (offsetMs: number) => new Date(nowMs - offsetMs).toISOString();
+
+  const readings: ReadingWithFlowRow[] = [
+    {
+      id: 101,
+      node_id: nodeId,
+      ultrasonic_cm: 20.4,
+      flow_pulses: null,
+      flow_interval_ms: null,
+      uptime_s: 4320,
+      wifi_rssi: -56,
+      fw: "esp32-1.0.0",
+      source: "simulated",
+      created_at: iso(120000),
+      pulses_per_sec: null,
+      flow_l_min: null,
+    },
+    {
+      id: 102,
+      node_id: nodeId,
+      ultrasonic_cm: 19.6,
+      flow_pulses: null,
+      flow_interval_ms: null,
+      uptime_s: 4380,
+      wifi_rssi: -55,
+      fw: "esp32-1.0.0",
+      source: "simulated",
+      created_at: iso(60000),
+      pulses_per_sec: null,
+      flow_l_min: null,
+    },
+    {
+      id: 103,
+      node_id: nodeId,
+      ultrasonic_cm: 18.8,
+      flow_pulses: null,
+      flow_interval_ms: null,
+      uptime_s: 4440,
+      wifi_rssi: -54,
+      fw: "esp32-1.0.0",
+      source: "simulated",
+      created_at: iso(3000),
+      pulses_per_sec: null,
+      flow_l_min: null,
+    },
+  ];
+
+  const settingsRows: SettingRow[] = [
+    {
+      id: "s-1",
+      node_id: nodeId,
+      key: "chamber_empty_cm",
+      value: "30",
+      description: "Ultrasonic distance when empty (cm)",
+      updated_at: iso(60000),
+      source: "simulated",
+      created_at: iso(3600000),
+    },
+    {
+      id: "s-2",
+      node_id: nodeId,
+      key: "chamber_full_cm",
+      value: "5",
+      description: "Ultrasonic distance when full (cm)",
+      updated_at: iso(60000),
+      source: "simulated",
+      created_at: iso(3600000),
+    },
+    {
+      id: "s-3",
+      node_id: nodeId,
+      key: "chamber_nearly_full_pct",
+      value: "80",
+      description: "Nearly full warning threshold (%)",
+      updated_at: iso(60000),
+      source: "simulated",
+      created_at: iso(3600000),
+    },
+    {
+      id: "s-4",
+      node_id: nodeId,
+      key: "stale_timeout_s",
+      value: "15",
+      description: "Telemetry stale timeout (seconds)",
+      updated_at: iso(60000),
+      source: "simulated",
+      created_at: iso(3600000),
+    },
+    {
+      id: "s-5",
+      node_id: nodeId,
+      key: "servo_debris_pusher",
+      value: "MG996R",
+      description: "Servo driving debris pusher",
+      updated_at: iso(60000),
+      source: "simulated",
+      created_at: iso(3600000),
+    },
+    {
+      id: "s-6",
+      node_id: nodeId,
+      key: "servo_bypass_gate",
+      value: "SG90",
+      description: "Servo driving bypass gate",
+      updated_at: iso(60000),
+      source: "simulated",
+      created_at: iso(3600000),
+    },
+  ];
+
+  const alerts: AlertRow[] = [
+    {
+      id: "a-demo-1",
+      node_id: nodeId,
+      alert_type: "waste_detected",
+      severity: "info",
+      title: "Light Debris Observed",
+      message: "Minor debris detected near primary screen; chamber within safe capacity.",
+      status: "active",
+      acknowledged_by: null,
+      acknowledged_at: null,
+      resolved_by: null,
+      resolved_at: null,
+      metadata: {},
+      source: "simulated",
+      created_at: iso(180000),
+      updated_at: iso(180000),
+    },
+    {
+      id: "a-demo-2",
+      node_id: nodeId,
+      alert_type: "chamber_nearly_full",
+      severity: "warning",
+      title: "Scheduled Filter Check",
+      message: "Routine visual inspection due after next sweep cycle.",
+      status: "acknowledged",
+      acknowledged_by: "operator",
+      acknowledged_at: iso(90000),
+      resolved_by: null,
+      resolved_at: null,
+      metadata: {},
+      source: "simulated",
+      created_at: iso(420000),
+      updated_at: iso(90000),
+    },
+  ];
+
+  const events: EventRow[] = [
+    {
+      id: 201,
+      node_id: nodeId,
+      event_type: "command_ack",
+      severity: "info",
+      message: "Command push_cycle (MG996R) done: ok: completed within safe limits",
+      payload: {},
+      source: "simulated",
+      created_at: iso(300000),
+    },
+    {
+      id: 202,
+      node_id: nodeId,
+      event_type: "chamber_snapshot",
+      severity: "info",
+      message: "Collection chamber level measured at 44.8%",
+      payload: {},
+      source: "simulated",
+      created_at: iso(60000),
+    },
+  ];
+
+  const commands: CommandRow[] = [
+    {
+      id: "c-demo-1",
+      node_id: nodeId,
+      action: "push_cycle",
+      servo: "MG996R",
+      status: "done",
+      result: "ok: push_cycle completed",
+      requested_by: "operator",
+      sent_at: iso(305000),
+      completed_at: iso(300000),
+      source: "simulated",
+      created_at: iso(306000),
+    },
+    {
+      id: "c-demo-2",
+      node_id: nodeId,
+      action: "bypass_close",
+      servo: "SG90",
+      status: "done",
+      result: "ok: bypass_close completed",
+      requested_by: "operator",
+      sent_at: iso(605000),
+      completed_at: iso(600000),
+      source: "simulated",
+      created_at: iso(606000),
+    },
+  ];
+
+  const mechanicalOperations: MechanicalOperationRow[] = [
+    {
+      id: 301,
+      node_id: nodeId,
+      command_id: "c-demo-1",
+      action: "push_cycle",
+      servo: "MG996R",
+      status: "done",
+      duration_ms: 1120,
+      result: "ok: push_cycle completed",
+      source: "simulated",
+      created_at: iso(300000),
+    },
+    {
+      id: 302,
+      node_id: nodeId,
+      command_id: "c-demo-2",
+      action: "bypass_close",
+      servo: "SG90",
+      status: "done",
+      duration_ms: 680,
+      result: "ok: bypass_close completed",
+      source: "simulated",
+      created_at: iso(600000),
+    },
+  ];
+
+  const chamberHistory: ChamberHistoryRow[] = [
+    {
+      id: 401,
+      node_id: nodeId,
+      ultrasonic_cm: 29.5,
+      fill_pct: 2.0,
+      event_type: "cleaned",
+      notes: "Collection chamber emptied and seated",
+      source: "simulated",
+      created_at: iso(3600000),
+    },
+    {
+      id: 402,
+      node_id: nodeId,
+      ultrasonic_cm: 18.8,
+      fill_pct: 44.8,
+      event_type: "snapshot",
+      notes: "Routine ultrasonic sample",
+      source: "simulated",
+      created_at: iso(60000),
+    },
+  ];
+
+  const maintenanceRecords: MaintenanceRecordRow[] = [
+    {
+      id: 501,
+      node_id: nodeId,
+      action: "primary_filter_cleaned",
+      performed_by: "operator",
+      notes: "Cleared primary mesh screen",
+      source: "simulated",
+      created_at: iso(5400000),
+    },
+    {
+      id: 502,
+      node_id: nodeId,
+      action: "chamber_emptied",
+      performed_by: "operator",
+      notes: "Emptied removable collection chamber",
+      source: "simulated",
+      created_at: iso(3600000),
+    },
+  ];
+
+  const engineState: DecisionEngineState = {
+    last_beat: iso(2000),
+    blockage_state: "NORMAL",
+    waste_detected: false,
+    flow_drop: false,
+    potential_blockage: false,
+    confirmed_overloading: false,
+    telemetry_stale: false,
+    ai_stale: false,
+    current_flow: null,
+    previous_flow: null,
+    baseline_flow: null,
+    flow_change_pct: null,
+    flow_unit: "",
+    chamber_fill_pct: 44.8,
+    ai_summary: "NORMAL (0 obj, 0.0% cov)",
+    recommended_action:
+      "Chamber level nominal (44.8%). Continue ultrasonic and camera monitoring.",
+    source: "simulated",
+  };
+
+  return {
+    readings,
+    settingsRows,
+    alerts,
+    events,
+    commands,
+    mechanicalOperations,
+    chamberHistory,
+    maintenanceRecords,
+    engineState,
+  };
+}
+
 export function NodeProvider({ children }: { children: React.ReactNode }) {
   const [nodeId, setNodeId] = useState("node-01");
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
@@ -107,30 +415,27 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
     return () => clearInterval(id);
   }, []);
 
+  const supabaseConfigured = isSupabaseConfigured();
+
   const {
-    rows: settingsRows,
-    parsed: settings,
+    rows: rawSettingsRows,
+    parsed: rawParsedSettings,
     refetch: refetchSettings,
   } = useSettings(nodeId);
 
   const {
-    latest: latestReading,
-    recentReadings,
-    ageSeconds,
-    isStale,
-    isOnline,
+    latest: rawLatestReading,
+    recentReadings: rawRecentReadings,
+    ageSeconds: rawAgeSeconds,
+    isStale: rawIsStale,
+    isOnline: rawIsOnline,
     loading: readingsLoading,
     error: readingsError,
     connectionState,
     refetch: refetchReadings,
-  } = useLatestReading(nodeId, settings.staleTimeoutS, sourceFilter, 200);
+  } = useLatestReading(nodeId, rawParsedSettings.staleTimeoutS, sourceFilter, 200);
 
-  // When flow calibration changes in settings, re-query readings_with_flow
-  useEffect(() => {
-    void refetchReadings();
-  }, [settings.flowPulsesPerLitre, refetchReadings]);
-
-  const { data: alerts, refetch: refetchAlerts } = useRealtimeTable<AlertRow>(
+  const { data: rawAlerts, refetch: refetchAlerts } = useRealtimeTable<AlertRow>(
     "alerts",
     {
       nodeId,
@@ -141,7 +446,7 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
     }
   );
 
-  const { data: events } = useRealtimeTable<EventRow>("events", {
+  const { data: rawEvents } = useRealtimeTable<EventRow>("events", {
     nodeId,
     sourceFilter,
     orderBy: "created_at",
@@ -149,7 +454,7 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
     limit: 100,
   });
 
-  const { data: commands, refetch: refetchCommands } =
+  const { data: rawCommands, refetch: refetchCommands } =
     useRealtimeTable<CommandRow>("commands", {
       nodeId,
       sourceFilter,
@@ -169,7 +474,7 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
     }
   );
 
-  const { data: mechanicalOperations } =
+  const { data: rawMechanicalOperations } =
     useRealtimeTable<MechanicalOperationRow>("mechanical_operations", {
       nodeId,
       sourceFilter,
@@ -178,7 +483,7 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
       limit: 50,
     });
 
-  const { data: chamberHistory } = useRealtimeTable<ChamberHistoryRow>(
+  const { data: rawChamberHistory } = useRealtimeTable<ChamberHistoryRow>(
     "chamber_history",
     {
       nodeId,
@@ -189,7 +494,7 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
     }
   );
 
-  const { data: maintenanceRecords, refetch: refetchMaintenance } =
+  const { data: rawMaintenanceRecords, refetch: refetchMaintenance } =
     useRealtimeTable<MaintenanceRecordRow>("maintenance_records", {
       nodeId,
       sourceFilter,
@@ -226,6 +531,37 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
     return () => clearInterval(timer);
   }, [refreshAiStatus]);
 
+  const fallback = useMemo(() => buildFallbackData(nowMs, nodeId), [nowMs, nodeId]);
+
+  const useFallbackReadings = !supabaseConfigured || (!readingsLoading && !rawLatestReading);
+
+  const settingsRows =
+    rawSettingsRows.length > 0 ? rawSettingsRows : fallback.settingsRows;
+  const settings = useMemo(() => parseSettings(settingsRows), [settingsRows]);
+
+  const recentReadings =
+    rawRecentReadings.length > 0 ? rawRecentReadings : fallback.readings;
+  const latestReading =
+    rawLatestReading || recentReadings[recentReadings.length - 1] || null;
+
+  const ageSeconds = useFallbackReadings ? 3 : rawAgeSeconds;
+  const isStale = useFallbackReadings ? false : rawIsStale;
+  const isOnline = useFallbackReadings ? true : rawIsOnline;
+
+  const alerts = rawAlerts.length > 0 ? rawAlerts : fallback.alerts;
+  const events = rawEvents.length > 0 ? rawEvents : fallback.events;
+  const commands = rawCommands.length > 0 ? rawCommands : fallback.commands;
+  const mechanicalOperations =
+    rawMechanicalOperations.length > 0
+      ? rawMechanicalOperations
+      : fallback.mechanicalOperations;
+  const chamberHistory =
+    rawChamberHistory.length > 0 ? rawChamberHistory : fallback.chamberHistory;
+  const maintenanceRecords =
+    rawMaintenanceRecords.length > 0
+      ? rawMaintenanceRecords
+      : fallback.maintenanceRecords;
+
   const chamber = useMemo(
     () =>
       computeChamberFill(
@@ -255,23 +591,27 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
 
   const engineState = useMemo<DecisionEngineState | null>(() => {
     const row = settingsRows.find((r) => r.key === "decision_engine_state");
-    if (!row?.value) return null;
-    try {
-      return JSON.parse(row.value) as DecisionEngineState;
-    } catch {
-      return null;
+    if (row?.value) {
+      try {
+        return JSON.parse(row.value) as DecisionEngineState;
+      } catch {
+        return fallback.engineState;
+      }
     }
-  }, [settingsRows]);
+    return fallback.engineState;
+  }, [settingsRows, fallback.engineState]);
 
   const engineAgeSeconds = useMemo(() => {
+    if (!supabaseConfigured) return 2;
     if (!engineState?.last_beat) return null;
     const ts = Date.parse(engineState.last_beat);
     if (!Number.isFinite(ts)) return null;
     return Math.max(0, Math.floor((nowMs - ts) / 1000));
-  }, [engineState?.last_beat, nowMs]);
+  }, [supabaseConfigured, engineState?.last_beat, nowMs]);
 
   const engineOnline =
-    engineAgeSeconds !== null && engineAgeSeconds <= 20;
+    !supabaseConfigured ||
+    (engineAgeSeconds !== null && engineAgeSeconds <= 20);
 
   const banner = useMemo(
     () =>

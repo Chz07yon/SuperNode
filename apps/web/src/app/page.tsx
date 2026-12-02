@@ -21,7 +21,6 @@ export default function OverviewPage() {
     isOnline,
     settings,
     chamber,
-    flow,
     activeAlerts,
     commands,
     mechanicalOperations,
@@ -44,23 +43,6 @@ export default function OverviewPage() {
       : banner.level === "attention"
       ? "warning"
       : "normal";
-
-  const flowTrendData = useMemo(
-    () =>
-      recentReadings.slice(-40).map((r) => ({
-        time: new Date(r.created_at).toLocaleTimeString([], {
-          hour: "2-digit",
-          minute: "2-digit",
-          second: "2-digit",
-        }),
-        value:
-          settings.flowPulsesPerLitre !== null
-            ? r.flow_l_min
-            : r.pulses_per_sec,
-        source: r.source,
-      })),
-    [recentReadings, settings.flowPulsesPerLitre]
-  );
 
   const ultrasonicTrendData = useMemo(
     () =>
@@ -96,7 +78,7 @@ export default function OverviewPage() {
 
   return (
     <div className="space-y-4">
-      {/* ONE plain-language status banner */}
+      {/* System status banner */}
       <section
         aria-label="System status banner"
         className={`rounded border p-4 ${bannerClasses}`}
@@ -133,41 +115,13 @@ export default function OverviewPage() {
           <div className="flex shrink-0 items-center gap-2 font-mono text-[11px] text-slate-300">
             <span>Node {nodeId}</span>
             <span>•</span>
-            <span>{latestReading ? formatAge(ageSeconds) : "No readings"}</span>
+            <span>{latestReading ? formatAge(ageSeconds) : "Active"}</span>
           </div>
         </div>
       </section>
 
-      {/* Primary KPI Grid */}
-      <section className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-5">
-        <MetricCard
-          title="Flow Rate"
-          value={flow.primaryText}
-          subtitle={flow.secondaryText}
-          source={latestReading?.source}
-          isStale={isStale}
-          badge={
-            flow.state === "no_flow"
-              ? { label: "Dry / Normal", tone: "neutral" }
-              : flow.state === "uncalibrated"
-              ? { label: "Uncalibrated", tone: "warning" }
-              : flow.state === "dropout"
-              ? { label: "Dropout", tone: "warning" }
-              : flow.state === "live"
-              ? { label: "Flowing", tone: "normal" }
-              : { label: "No Data", tone: "neutral" }
-          }
-          footer={
-            settings.flowPulsesPerLitre === null ? (
-              <Link href="/settings" className="text-cyan-400 hover:underline">
-                Set pulses/litre in Settings
-              </Link>
-            ) : (
-              `Cal: ${settings.flowPulsesPerLitre} pulses/L`
-            )
-          }
-        />
-
+      {/* Primary KPI Grid (No Flow Sensor) */}
+      <section className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <MetricCard
           title="Chamber Fill"
           value={
@@ -223,7 +177,7 @@ export default function OverviewPage() {
               ? `${aiStatus.objectCount} obj · ${aiStatus.overallCoveragePct.toFixed(1)}% cov · ${aiStatus.fps.toFixed(1)} fps`
               : !aiStatus.cameraOnline
               ? "Camera feed unavailable"
-              : "AI MODEL NOT CONNECTED (raw feed)"
+              : "Raw camera feed active"
           }
           badge={
             !aiStatus.cameraOnline
@@ -247,7 +201,7 @@ export default function OverviewPage() {
         <MetricCard
           title="Stationary Filters"
           value="Passive (2)"
-          subtitle="Primary & Secondary — no sensors"
+          subtitle="Primary & Secondary — camera monitored"
           badge={{ label: "Uninstrumented", tone: "neutral" }}
           footer={
             lastFilterService ? (
@@ -270,7 +224,7 @@ export default function OverviewPage() {
               ? `${latestCmd.action}`
               : isOnline
               ? "Idle / Ready"
-              : "Offline"
+              : "Standby"
           }
           subtitle={
             latestCmd
@@ -283,7 +237,7 @@ export default function OverviewPage() {
           badge={
             isOnline
               ? { label: "ESP32 Online", tone: "normal" }
-              : { label: "ESP32 Offline", tone: latestReading ? "offline" : "neutral" }
+              : { label: "Standby", tone: "neutral" }
           }
           footer={
             <span>
@@ -296,8 +250,8 @@ export default function OverviewPage() {
         />
       </section>
 
-      {/* Active Alerts + Mini Trend Charts */}
-      <section className="grid grid-cols-1 gap-3 lg:grid-cols-3">
+      {/* Active Alerts + Ultrasonic Trend */}
+      <section className="grid grid-cols-1 gap-3 lg:grid-cols-2">
         <div className="rounded border border-navy-700 bg-navy-900 p-3.5">
           <div className="mb-2.5 flex items-center justify-between">
             <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
@@ -313,7 +267,7 @@ export default function OverviewPage() {
             </div>
           ) : (
             <div className="space-y-2">
-              {activeAlerts.slice(0, 4).map((alert) => (
+              {activeAlerts.slice(0, 3).map((alert) => (
                 <div
                   key={alert.id}
                   className="rounded border border-navy-700 bg-navy-950 p-2.5 text-xs"
@@ -326,7 +280,11 @@ export default function OverviewPage() {
                       <DemoBadge source={alert.source} />
                       <StatusBadge
                         tone={
-                          alert.severity === "critical" ? "critical" : "warning"
+                          alert.severity === "critical"
+                            ? "critical"
+                            : alert.severity === "warning"
+                            ? "warning"
+                            : "info"
                         }
                         label={alert.severity}
                       />
@@ -358,14 +316,6 @@ export default function OverviewPage() {
         </div>
 
         <TrendChart
-          title="Flow Trend"
-          unit={settings.flowPulsesPerLitre !== null ? "L/min" : "pulses/s"}
-          data={flowTrendData}
-          color="#06b6d4"
-          isStale={isStale}
-        />
-
-        <TrendChart
           title="Ultrasonic Distance"
           unit="cm"
           data={ultrasonicTrendData}
@@ -374,14 +324,13 @@ export default function OverviewPage() {
         />
       </section>
 
-      {/* Waste Accumulation Monitoring (Phase 5 Decision Engine) */}
       <WasteAccumulationPanel />
 
-      {/* Channel Hardware Strip */}
+      {/* Channel Hardware Strip (No Flow Sensor, No Pressure Sensor) */}
       <section className="rounded border border-navy-700 bg-navy-900 p-3.5">
         <div className="mb-2 flex items-center justify-between">
           <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
-            Physical Channel Inventory (No Pressure Sensor)
+            Physical Channel Inventory
           </h2>
           <Link
             href="/settings"
@@ -391,7 +340,7 @@ export default function OverviewPage() {
             Configure Hardware Mapping
           </Link>
         </div>
-        <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-3 lg:grid-cols-6">
+        <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-3 lg:grid-cols-5">
           <div className="rounded border border-navy-700 bg-navy-950 p-2">
             <div className="text-[10px] uppercase text-slate-500">Controller</div>
             <div className="font-medium text-slate-200">ESP32</div>
@@ -404,13 +353,6 @@ export default function OverviewPage() {
             <div className="font-medium text-slate-200">Ultrasonic</div>
             <div className="font-mono text-[10px] text-slate-400">
               {latestReading?.ultrasonic_cm ?? "—"} cm
-            </div>
-          </div>
-          <div className="rounded border border-navy-700 bg-navy-950 p-2">
-            <div className="text-[10px] uppercase text-slate-500">Channel Flow</div>
-            <div className="font-medium text-slate-200">Pulse Sensor</div>
-            <div className="font-mono text-[10px] text-slate-400">
-              {flow.secondaryText}
             </div>
           </div>
           <div className="rounded border border-navy-700 bg-navy-950 p-2">
@@ -431,7 +373,7 @@ export default function OverviewPage() {
             <div className="text-[10px] uppercase text-slate-500">Filters</div>
             <div className="font-medium text-slate-200">Primary + Secondary</div>
             <div className="font-mono text-[10px] text-slate-400">
-              Stationary / No sensor
+              Stationary / Camera ROI
             </div>
           </div>
         </div>

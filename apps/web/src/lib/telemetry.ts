@@ -280,7 +280,6 @@ export function deriveSystemBanner(params: {
     isStale,
     settings,
     chamber,
-    flow,
     activeAlerts,
     aiStatus,
   } = params;
@@ -349,25 +348,18 @@ export function deriveSystemBanner(params: {
     };
   }
 
-  if (chamber.dropout || flow.state === "dropout") {
-    const missing = [
-      chamber.dropout ? "ultrasonic sensor" : null,
-      flow.state === "dropout" ? "flow pulse sensor" : null,
-    ]
-      .filter(Boolean)
-      .join(" and ");
+  if (chamber.dropout) {
     return {
       level: "attention",
       label: "Attention",
-      reason: `Sensor dropout reported on ${missing} while ESP32 heartbeat remains online.`,
+      reason: "Sensor dropout reported on ultrasonic sensor while ESP32 heartbeat remains online.",
       recommendedAction:
-        "Inspect physical wiring and sensor power leads on the affected hardware channel.",
+        "Inspect physical wiring and sensor power leads on the ultrasonic channel.",
     };
   }
 
   const missingConfig: string[] = [];
   if (!chamber.calibrated) missingConfig.push("chamber empty/full distances");
-  if (settings.flowPulsesPerLitre === null) missingConfig.push("flow pulses/litre");
   if (!settings.servoDebrisPusher || !settings.servoBypassGate) {
     missingConfig.push("servo assignments");
   }
@@ -376,9 +368,9 @@ export function deriveSystemBanner(params: {
     return {
       level: "attention",
       label: "Attention",
-      reason: `Node is online, but calibration/mapping is incomplete (${missingConfig.join(", ")}).`,
+      reason: `Node is online, but configuration is incomplete (${missingConfig.join(", ")}).`,
       recommendedAction:
-        "Open Devices & Settings to enter measured chamber bounds, flow pulse calibration, and servo mappings.",
+        "Open Devices & Settings to enter measured chamber bounds and servo mappings.",
     };
   }
 
@@ -388,15 +380,10 @@ export function deriveSystemBanner(params: {
     ? " AI model is not connected."
     : "";
 
-  const flowNote =
-    flow.state === "no_flow"
-      ? "Channel reports No flow (dry drain — normal)."
-      : `Flow at ${flow.primaryText}.`;
-
   return {
     level: "normal",
     label: "Normal",
-    reason: `Telemetry is live (${ageSeconds ?? 0}s old). Chamber at ${chamber.fillPct}% (${chamber.statusLabel}). ${flowNote}${aiNote}`,
+    reason: `Telemetry is live (${ageSeconds ?? 0}s old). Chamber at ${chamber.fillPct}% (${chamber.statusLabel}).${aiNote}`,
     recommendedAction:
       "No operator intervention required. Continue standard monitoring.",
   };

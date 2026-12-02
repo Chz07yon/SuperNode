@@ -22,10 +22,10 @@ export function ChamberGraphic({
     chamber.statusLabel === "Full"
       ? "#dc2626"
       : chamber.statusLabel === "Nearly Full"
-      ? "#d97706"
-      : chamber.statusLabel === "Filling"
-      ? "#06b6d4"
-      : "#10b981";
+        ? "#d97706"
+        : chamber.statusLabel === "Filling"
+          ? "#06b6d4"
+          : "#10b981";
 
   // SVG internal chamber box: y=44 (top/full) to y=176 (bottom/empty), height=132
   const innerTop = 44;
@@ -43,8 +43,8 @@ export function ChamberGraphic({
           {isStale
             ? "STALE"
             : chamber.calibrated && chamber.fillPct !== null
-            ? `${chamber.fillPct}%`
-            : chamber.statusLabel}
+              ? `${chamber.fillPct}%`
+              : chamber.statusLabel}
         </span>
       </div>
 
@@ -124,8 +124,8 @@ export function ChamberGraphic({
             {isStale
               ? "TELEMETRY STALE"
               : chamber.dropout
-              ? "SENSOR DROPOUT"
-              : "UNCALIBRATED"}
+                ? "SENSOR DROPOUT"
+                : "UNCALIBRATED"}
           </text>
         )}
       </svg>
