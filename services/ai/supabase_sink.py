@@ -13,7 +13,12 @@ class SupabaseAiSink:
         self.url = supabase_url.rstrip("/")
         self.secret_key = secret_key
         self.node_id = node_id
-        self.configured = bool(self.url and self.secret_key)
+        self.configured = bool(
+            self.url
+            and self.secret_key
+            and "your-project-ref" not in self.url
+            and "your-supabase-" not in self.secret_key
+        )
         self._client = httpx.Client(timeout=8.0)
 
     def _headers(self, content_type: str = "application/json") -> dict[str, str]:

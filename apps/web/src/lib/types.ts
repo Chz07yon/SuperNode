@@ -175,6 +175,22 @@ export interface NormalizedRoi {
   h: number;
 }
 
+export interface GeminiVisionVerdict {
+  enabled: boolean;
+  model: string;
+  analyzing: boolean;
+  last_analyzed_at: string | null;
+  condition: "normal_flow" | "debris_present" | "mesh_blocked" | null;
+  water_flowing: boolean | null;
+  garbage_present: boolean | null;
+  estimated_blockage_pct: number | null;
+  confidence: number | null;
+  detected_items: string[];
+  reason: string | null;
+  recommended_action: string | null;
+  error: string | null;
+}
+
 export interface AiServiceStatus {
   serviceReachable: boolean;
   cameraOnline: boolean;
@@ -187,6 +203,8 @@ export interface AiServiceStatus {
   secondaryZoneCoveragePct: number | null;
   objectCount: number;
   counts: Record<string, number>;
+  liveBoxes?: Array<{ category: string; confidence: number }>;
+  gemini?: GeminiVisionVerdict | null;
   lastFrameAt: string | null;
   detail: string;
 }

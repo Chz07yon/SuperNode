@@ -50,6 +50,7 @@ export async function GET() {
     const data = (await res.json()) as {
       camera_online?: boolean;
       model_connected?: boolean;
+      has_frame?: boolean;
       fps?: number;
       accumulation_level?: string;
       overall_coverage_pct?: number;
@@ -57,12 +58,15 @@ export async function GET() {
       secondary_zone_coverage_pct?: number | null;
       object_count?: number;
       counts?: Record<string, number>;
+      boxes?: Array<{ category?: string; confidence?: number }>;
+      gemini?: AiServiceStatus["gemini"];
       last_frame_at?: string | null;
       detail?: string;
     };
 
     const cameraOnline = Boolean(data.camera_online);
     const modelConnected = Boolean(data.model_connected);
+    const hasFrame = data.has_frame !== false;
     const levelRaw = (data.accumulation_level || "NORMAL").toUpperCase() as AccumulationLevel;
     const accumulationLevel = VALID_LEVELS.has(levelRaw) ? levelRaw : "NORMAL";
 
@@ -70,7 +74,7 @@ export async function GET() {
       serviceReachable: true,
       cameraOnline,
       modelConnected,
-      streamUrl: cameraOnline ? `${baseUrl}/stream` : null,
+      streamUrl: cameraOnline && hasFrame ? `${baseUrl}/stream` : null,
       fps: typeof data.fps === "number" ? data.fps : 0,
       accumulationLevel,
       overallCoveragePct:
@@ -85,12 +89,43 @@ export async function GET() {
           : null,
       objectCount: typeof data.object_count === "number" ? data.object_count : 0,
       counts: data.counts && typeof data.counts === "object" ? data.counts : {},
+      liveBoxes: Array.isArray(data.boxes)
+        ? data.boxes.map((b) => ({
+            category: String(b.category || "waste"),
+            confidence: Number(b.confidence || 0),
+          }))
+        : [],
+      gemini: data.gemini || null,
       lastFrameAt: data.last_frame_at || null,
       detail: data.detail || "Connected to AI service",
     };
 
     return NextResponse.json(payload);
   } catch {
+    // Fallback probe: check direct RHYX M21-45 camera endpoint if configured
+    const rhyxUrl = (
+      process.env.RHYX_CAMERA_URL || "http://10.78.165.149"
+    ).replace(/\/$/, "");
+    try {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 1500);
+      const rhyxRes = await fetch(`${rhyxUrl}/status`, {
+        signal: ctrl.signal,
+        cache: "no-store",
+      });
+      clearTimeout(t);
+      if (rhyxRes.ok) {
+        const txt = (await rhyxRes.text()).trim();
+        return NextResponse.json({
+          ...makeOffline(
+            `RHYX camera online at ${rhyxUrl} (${txt}) — Python AI service not running`
+          ),
+          cameraOnline: true,
+        });
+      }
+    } catch {
+      // Camera also unreachable
+    }
     return NextResponse.json(makeOffline(`AI service unreachable at ${baseUrl}`));
   }
 }

@@ -62,7 +62,12 @@ class DecisionEngineRunner:
         self.node_id = node_id
         self.interval_s = interval_s
         self.ai_status_provider = ai_status_provider
-        self.configured = bool(self.url and self.secret_key)
+        self.configured = bool(
+            self.url
+            and self.secret_key
+            and "your-project-ref" not in self.url
+            and "your-supabase-" not in self.secret_key
+        )
 
         self._client = httpx.Client(timeout=10.0)
         self._memory = EngineMemory()

@@ -28,12 +28,14 @@ export function RoiEditorModal({
   nodeId,
   initialPrimaryRaw,
   initialSecondaryRaw,
+  fallbackFrameDataUrl,
   onClose,
   onSaved,
 }: {
   nodeId: string;
   initialPrimaryRaw: string | null | undefined;
   initialSecondaryRaw: string | null | undefined;
+  fallbackFrameDataUrl?: string | null;
   onClose: () => void;
   onSaved: () => Promise<void>;
 }) {
@@ -66,9 +68,13 @@ export function RoiEditorModal({
         });
         if (!res.ok) {
           if (active) {
-            setSnapshotError(
-              "Camera snapshot unavailable (CAMERA OFFLINE). You can still clear or preview existing ROI coordinates."
-            );
+            if (fallbackFrameDataUrl) {
+              setSnapshotUrl(fallbackFrameDataUrl);
+            } else {
+              setSnapshotError(
+                "Camera snapshot unavailable (CAMERA OFFLINE). You can still clear or preview existing ROI coordinates."
+              );
+            }
           }
           return;
         }
@@ -77,7 +83,11 @@ export function RoiEditorModal({
         if (active) setSnapshotUrl(objectUrl);
       } catch {
         if (active) {
-          setSnapshotError("Failed to fetch snapshot from AI service.");
+          if (fallbackFrameDataUrl) {
+            setSnapshotUrl(fallbackFrameDataUrl);
+          } else {
+            setSnapshotError("Failed to fetch snapshot from AI service.");
+          }
         }
       }
     }
@@ -87,7 +97,7 @@ export function RoiEditorModal({
       active = false;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, []);
+  }, [fallbackFrameDataUrl]);
 
   const getNormalizedPoint = (
     e: React.MouseEvent<HTMLDivElement>

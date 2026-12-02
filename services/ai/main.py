@@ -26,6 +26,8 @@ from fastapi.responses import StreamingResponse
 
 try:
     from .engine_runner import DecisionEngineRunner
+    from .gemini_judge import GeminiMeshJudge
+    from .rhyx_camera import RhyxCameraClient
     from .supabase_sink import SupabaseAiSink
     from .vision import (
         AccumulationSmoother,
@@ -40,6 +42,8 @@ try:
     )
 except ImportError:
     from engine_runner import DecisionEngineRunner
+    from gemini_judge import GeminiMeshJudge
+    from rhyx_camera import RhyxCameraClient
     from supabase_sink import SupabaseAiSink
     from vision import (
         AccumulationSmoother,
@@ -68,6 +72,9 @@ DETECTION_WRITE_INTERVAL_S = float(os.getenv("DETECTION_WRITE_INTERVAL_S", "2.0"
 OVERLOADING_COOLDOWN_S = float(os.getenv("OVERLOADING_SNAPSHOT_COOLDOWN_S", "30.0"))
 SUPABASE_URL = os.getenv("SUPABASE_URL", "")
 SUPABASE_SECRET_KEY = os.getenv("SUPABASE_SECRET_KEY", "")
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+GEMINI_ANALYSIS_COOLDOWN_S = float(os.getenv("GEMINI_ANALYSIS_COOLDOWN_S", "5.0"))
 
 
 def resolve_camera_source(raw: str) -> int | str:
@@ -98,6 +105,7 @@ class VisionPipeline:
         self.secondary_zone_coverage_pct: float | None = None
         self.object_count = 0
         self.counts: dict[str, int] = {}
+        self.live_boxes: list[dict[str, Any]] = []
         self.last_frame_at: str | None = None
         self.detail = "Initializing pipeline..."
 
@@ -117,6 +125,12 @@ class VisionPipeline:
         self._last_detection_write = 0.0
         self._last_overloading_upload = 0.0
         self._prev_level = "NORMAL"
+        self._rhyx_client: RhyxCameraClient | None = None
+        self._gemini = GeminiMeshJudge(
+            api_key=GEMINI_API_KEY,
+            model=GEMINI_MODEL,
+            cooldown_s=GEMINI_ANALYSIS_COOLDOWN_S,
+        )
 
     def _try_load_model(self) -> None:
         if not self._model_path.exists():
@@ -164,11 +178,23 @@ class VisionPipeline:
         self._stop_event.set()
         if self._thread:
             self._thread.join(timeout=3.0)
+        if self._rhyx_client is not None:
+            self._rhyx_client.close()
         self._sink.close()
+
+    def trigger_capture(self) -> tuple[bool, str]:
+        if self._rhyx_client is not None:
+            return self._rhyx_client.trigger_capture()
+        return False, "Active camera is a continuous stream (not RHYX capture mode)"
 
     def _run_loop(self) -> None:
         source = resolve_camera_source(CAMERA_SOURCE_RAW)
         cap: cv2.VideoCapture | None = None
+        use_rhyx = isinstance(source, str) and source.startswith(("http://", "https://")) and RhyxCameraClient.is_rhyx_endpoint(source)
+        if use_rhyx:
+            self._rhyx_client = RhyxCameraClient(str(source))
+            print(f"[AI] Connected using RHYX M21-45 RGB565 protocol at {source}")
+
         frame_counter = 0
         fps_window_start = time.monotonic()
         current_fps = 0.0
@@ -184,36 +210,68 @@ class VisionPipeline:
 
             self._sync_settings(force=False)
 
-            if cap is None or not cap.isOpened():
-                cap = cv2.VideoCapture(source)
-                if not cap.isOpened():
+            frame = None
+            if isinstance(source, str) and source.startswith(("http://", "https://")) and (use_rhyx or self._rhyx_client is not None):
+                if self._rhyx_client is None:
+                    self._rhyx_client = RhyxCameraClient(str(source))
+                reachable, rhyx_frame, rhyx_status = self._rhyx_client.poll_frame()
+                if not reachable:
                     with self._lock:
                         self.camera_online = False
                         self.fps = 0.0
                         self._latest_annotated_jpeg = None
                         self._latest_raw_jpeg = None
-                        self.detail = (
-                            "CAMERA OFFLINE"
-                            if self.model_connected
-                            else "CAMERA OFFLINE | AI MODEL NOT CONNECTED"
-                        )
+                        self.detail = f"CAMERA OFFLINE ({rhyx_status})"
+                    time.sleep(1.5)
+                    continue
+                if rhyx_frame is None:
+                    # Camera reachable and waiting (STATUS: EMPTY) before first capture
+                    with self._lock:
+                        self.camera_online = True
+                        self.fps = 0.0
+                        self.detail = f"RHYX Camera connected ({rhyx_status}) — awaiting first frame"
+                    time.sleep(0.5)
+                    continue
+                frame = rhyx_frame
+                time.sleep(0.45)
+            else:
+                if cap is None or not cap.isOpened():
+                    cap = cv2.VideoCapture(source)
+                    if not cap.isOpened():
+                        # Fallback check in case RHYX came online after startup
+                        if isinstance(source, str) and source.startswith(("http://", "https://")) and RhyxCameraClient.is_rhyx_endpoint(source):
+                            use_rhyx = True
+                            cap.release()
+                            cap = None
+                            continue
+                        with self._lock:
+                            self.camera_online = False
+                            self.fps = 0.0
+                            self._latest_annotated_jpeg = None
+                            self._latest_raw_jpeg = None
+                            self.detail = (
+                                "CAMERA OFFLINE"
+                                if self.model_connected
+                                else "CAMERA OFFLINE | AI MODEL NOT CONNECTED"
+                            )
+                        cap.release()
+                        cap = None
+                        time.sleep(2.0)
+                        continue
+
+                ok, cap_frame = cap.read()
+                if not ok or cap_frame is None:
+                    with self._lock:
+                        self.camera_online = False
+                        self.fps = 0.0
+                        self._latest_annotated_jpeg = None
+                        self._latest_raw_jpeg = None
+                        self.detail = "CAMERA OFFLINE (frame read failed)"
                     cap.release()
                     cap = None
-                    time.sleep(2.0)
+                    time.sleep(1.5)
                     continue
-
-            ok, frame = cap.read()
-            if not ok or frame is None:
-                with self._lock:
-                    self.camera_online = False
-                    self.fps = 0.0
-                    self._latest_annotated_jpeg = None
-                    self._latest_raw_jpeg = None
-                    self.detail = "CAMERA OFFLINE (frame read failed)"
-                cap.release()
-                cap = None
-                time.sleep(1.5)
-                continue
+                frame = cap_frame
 
             frame_counter += 1
             elapsed_fps = time.monotonic() - fps_window_start
@@ -296,6 +354,7 @@ class VisionPipeline:
                 self.secondary_zone_coverage_pct = secondary_cov
                 self.object_count = total_count
                 self.counts = counts
+                self.live_boxes = [b.to_dict() for b in boxes]
                 self.last_frame_at = captured_iso
                 self._latest_raw_jpeg = raw_bytes
                 self._latest_annotated_jpeg = ann_bytes
@@ -304,6 +363,14 @@ class VisionPipeline:
                     if self.model_connected
                     else "Streaming raw feed (No AI — AI MODEL NOT CONNECTED)"
                 )
+
+            if raw_bytes is not None and self._gemini.enabled:
+                frame_sig = (
+                    self._rhyx_client.last_version
+                    if self._rhyx_client is not None
+                    else int(now_mono // max(1.0, GEMINI_ANALYSIS_COOLDOWN_S))
+                )
+                self._gemini.maybe_analyze_async(raw_bytes, frame_sig)
 
             # Handle OVERLOADING snapshot upload + throttled ai_detections write
             snapshot_path: str | None = None
@@ -360,6 +427,7 @@ class VisionPipeline:
                 "node_id": NODE_ID,
                 "camera_online": self.camera_online,
                 "model_connected": self.model_connected,
+                "has_frame": self._latest_annotated_jpeg is not None,
                 "model_path": str(self._model_path),
                 "fps": self.fps,
                 "accumulation_level": self.accumulation_level,
@@ -368,9 +436,23 @@ class VisionPipeline:
                 "secondary_zone_coverage_pct": self.secondary_zone_coverage_pct,
                 "object_count": self.object_count,
                 "counts": self.counts,
+                "boxes": self.live_boxes,
+                "gemini": self._gemini.get_state(),
                 "last_frame_at": self.last_frame_at,
                 "detail": self.detail,
             }
+
+    def trigger_gemini_analysis(self) -> tuple[bool, dict[str, Any]]:
+        raw = self.get_latest_jpeg(raw=True)
+        if raw is None:
+            return False, self._gemini.get_state()
+        sig = (
+            self._rhyx_client.last_version
+            if self._rhyx_client is not None
+            else int(time.monotonic())
+        )
+        started = self._gemini.maybe_analyze_async(raw, sig, force=True)
+        return started, self._gemini.get_state()
 
     def get_latest_jpeg(self, raw: bool = False) -> bytes | None:
         with self._lock:
@@ -438,6 +520,18 @@ def _mjpeg_generator() -> Generator[bytes, None, None]:
             b"Content-Type: image/jpeg\r\n\r\n" + jpeg + b"\r\n"
         )
         time.sleep(0.05)
+
+
+@app.post("/camera/capture")
+def trigger_camera_capture() -> dict[str, Any]:
+    ok, msg = pipeline.trigger_capture()
+    return {"ok": ok, "message": msg}
+
+
+@app.post("/camera/analyze-gemini")
+def trigger_gemini_analysis() -> dict[str, Any]:
+    started, state = pipeline.trigger_gemini_analysis()
+    return {"started": started, "gemini": state}
 
 
 @app.get("/stream")

@@ -21,6 +21,7 @@ __pycache__/
 # AI models / snapshots
 services/ai/models/*.pt
 services/ai/models/*.onnx
+weights/
 
 # Firmware local secrets
 firmware/**/config.h

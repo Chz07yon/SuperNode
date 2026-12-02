@@ -69,6 +69,26 @@ class VisionTests(unittest.TestCase):
         self.assertAlmostEqual(p_cov or 0.0, 100.0, delta=2.0)
         self.assertAlmostEqual(s_cov or 0.0, 0.0, delta=1.0)
 
+    def test_rhyx_rgb565_decode_pure_red_and_green(self) -> None:
+        try:
+            from rhyx_camera import EXPECTED_BYTES, decode_rgb565_to_bgr
+        except ImportError:
+            self.skipTest("numpy not installed in current test python")
+            return
+
+        # Big-endian RGB565: pure red = 0xF800, pure green = 0x07E0
+        buf = bytearray(EXPECTED_BYTES)
+        buf[0] = 0xF8
+        buf[1] = 0x00
+        buf[2] = 0x07
+        buf[3] = 0xE0
+        bgr = decode_rgb565_to_bgr(bytes(buf))
+        self.assertEqual(bgr.shape, (240, 320, 3))
+        # Pixel (0, 0) BGR -> (0, 0, 255)
+        self.assertEqual(tuple(int(x) for x in bgr[0, 0]), (0, 0, 255))
+        # Pixel (0, 1) BGR -> (0, 255, 0)
+        self.assertEqual(tuple(int(x) for x in bgr[0, 1]), (0, 255, 0))
+
 
 if __name__ == "__main__":
     unittest.main()
